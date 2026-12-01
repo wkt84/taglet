@@ -20,9 +20,9 @@ use std::io::{BufReader, Read};
 use std::str::FromStr;
 
 use super::charset::{
-    byte_transparent_string, dicom_rs_codec_after, dicom_rs_codec_is_byte_transparent,
-    dicom_rs_read, dicom_rs_write, is_charset_sensitive, is_readable_declaration,
-    is_single_valued_text, is_writable_declaration, trim_padding, TextCharset,
+    dicom_rs_codec_after, dicom_rs_codec_is_byte_transparent, dicom_rs_read, dicom_rs_string_for,
+    dicom_rs_write, is_charset_sensitive, is_readable_declaration, is_single_valued_text,
+    is_writable_declaration, trim_padding, TextCharset,
 };
 use super::deflate;
 use super::model::{
@@ -3453,26 +3453,27 @@ fn encode_edited_text(
     if charset.decode(vr, &expected) != entered {
         return Err(reads_back_differently());
     }
-    if dicom_rs_codec_is_byte_transparent(codec) {
-        let values = if is_single_valued_text(vr) {
-            vec![entered]
-        } else {
-            entered.split('\\').collect()
-        };
-        let parts = values
-            .into_iter()
-            .map(|value| {
-                charset
-                    .encode(vr, value)
-                    .map(|bytes| byte_transparent_string(&bytes))
-                    .map_err(|error| error.to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if dicom_rs_write(codec, &parts).as_ref() == Some(&expected) {
-            Ok(Some(parts))
-        } else {
-            Err(reads_back_differently())
-        }
+    // Hand dicom-rs strings that its codec writes as exactly the bytes Taglet encoded.
+    let values = if is_single_valued_text(vr) {
+        vec![entered]
+    } else {
+        entered.split('\\').collect()
+    };
+    let parts = values
+        .into_iter()
+        .map(|value| {
+            charset
+                .encode(vr, value)
+                .map(|bytes| dicom_rs_string_for(codec, &bytes))
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Option<Vec<_>>, _>>()?;
+    if let Some(parts) =
+        parts.filter(|parts| dicom_rs_write(codec, parts).as_ref() == Some(&expected))
+    {
+        Ok(Some(parts))
+    } else if dicom_rs_codec_is_byte_transparent(codec) {
+        Err(reads_back_differently())
     } else {
         match dicom_rs_write(codec, stored) {
             Some(written) if charset.decode(vr, &written) == entered => Ok(None),
@@ -4374,6 +4375,14 @@ mod tests {
     const PROSTATE_IR87: &[u8] = b"\x1b$BA0N)A#\x1b(B";
     /// "ﾊﾝ" in JIS X 0201 Katakana (ISO_IR 13). Not valid UTF-8.
     const HAN_IR13: &[u8] = b"\xca\xdd";
+
+    /// An item character set that dicom-rs (0.10) ignores, taking its codec from the
+    /// first value only (see `dicom_rs_codec_after`), so that values in it keep being
+    /// read with the codec of the data set around: JIS X 0201 Katakana in G1.
+    const ITEM_CHARSET_UNKNOWN_TO_DICOM_RS: &[u8] = b"\\ISO 2022 IR 13";
+
+    /// "ﾊﾝ" in `ITEM_CHARSET_UNKNOWN_TO_DICOM_RS`, designating G1 itself. Not valid UTF-8.
+    const HAN_G1_IR13: &[u8] = b"\x1b)I\xca\xdd";
     const RTSTRUCT_SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.1.481.3";
 
     fn explicit_element(group: u16, element: u16, vr: &[u8; 2], value: &[u8]) -> Vec<u8> {
@@ -4633,14 +4642,14 @@ mod tests {
         assert!(content.warnings.is_empty(), "{:?}", content.warnings);
     }
 
-    /// Review P1: an item character set that dicom-rs does not know, under a parent
+    /// Review P1: an item character set that dicom-rs ignores, under a parent
     /// character set whose codec cannot carry the item's bytes.
     #[test]
     fn item_charset_under_utf8_parent_is_shown_and_blocks_saving() {
         let path = temp_path("item-ir13-under-utf8.dcm");
         let rest = [
             explicit_element(0x0010, 0x0010, b"PN", "山田^太郎".as_bytes()),
-            roi_sequence(Some(b"ISO_IR 13"), HAN_IR13),
+            roi_sequence(Some(ITEM_CHARSET_UNKNOWN_TO_DICOM_RS), HAN_G1_IR13),
         ]
         .concat();
         write_part10(&path, Some(b"ISO_IR 192"), &rest);
@@ -4819,8 +4828,8 @@ mod tests {
     fn large_text_values_are_checked_before_saving() {
         let path = temp_path("item-large-ut.dcm");
         let mut value = vec![b'A'; 16 * 1024 * 1024 + 2];
-        value.extend_from_slice(HAN_IR13);
-        let mut item = explicit_element(0x0008, 0x0005, b"CS", b"ISO_IR 13");
+        value.extend_from_slice(HAN_G1_IR13);
+        let mut item = explicit_element(0x0008, 0x0005, b"CS", ITEM_CHARSET_UNKNOWN_TO_DICOM_RS);
         item.extend(explicit_long_element(0x0040, 0xA160, b"UT", &value));
         let rest = sequence(0x0040, 0xA730, &[item], true);
         write_part10(&path, Some(b"ISO_IR 192"), &rest);
@@ -5154,10 +5163,11 @@ mod tests {
         }
     }
 
-    /// Text where dicom-rs does not write byte for byte cannot be saved by the full
-    /// writer in a Japanese character set; splicing saves it (#8).
+    /// Japanese text in an item whose character set dicom-rs ignores, under a UTF-8
+    /// codec: Taglet's encoding (7-bit, with escape sequences) passes through UTF-8, so
+    /// the full writer saves it too (`dicom_rs_string_for`), as splicing does (#8).
     #[test]
-    fn japanese_edits_under_a_utf8_codec_need_splicing() {
+    fn japanese_edits_under_a_utf8_codec_are_written_as_encoded() {
         let path = temp_path("phase2-utf8-parent.dcm");
         let rest = roi_sequence(Some(b"\\ISO 2022 IR 87"), PROSTATE_IR87);
         write_part10(&path, Some(b"ISO_IR 192"), &rest);
@@ -5181,9 +5191,9 @@ mod tests {
         std::fs::remove_file(&path).ok();
 
         assert_eq!(shown, ("前立腺".to_string(), true));
-        assert!(full
-            .unwrap_err()
-            .contains("(3006,0020) / Item#0 / (3006,0026)"));
+        let (full_bytes, reopened) = full.unwrap();
+        assert!(contains(&full_bytes, b"\x1b$Bg/fy\x1b(B"));
+        assert_eq!(value_and_editable(&reopened.nodes, "(3006,0026)").0, "膀胱");
         assert!(contains(&spliced.unwrap(), b"\x1b$Bg/fy\x1b(B"));
     }
 
@@ -5393,14 +5403,23 @@ mod tests {
         .concat()
     }
 
-    /// A file the full writer refuses: UTF-8 overall, with an ISO_IR 13 item whose
-    /// bytes dicom-rs cannot write back. Uses a defined-length and an undefined-length
-    /// sequence, and native pixel data.
+    /// A file the full writer refuses: UTF-8 overall, with an item in a character set
+    /// dicom-rs ignores, whose bytes it cannot write back. Uses a defined-length and an
+    /// undefined-length sequence, and native pixel data.
     fn write_mixed_charset_file(path: &std::path::Path) -> Vec<u8> {
+        write_mixed_charset_file_with(path, ITEM_CHARSET_UNKNOWN_TO_DICOM_RS, HAN_G1_IR13)
+    }
+
+    /// `write_mixed_charset_file` with the item's character set and ROI name.
+    fn write_mixed_charset_file_with(
+        path: &std::path::Path,
+        item_charset: &[u8],
+        roi_name: &[u8],
+    ) -> Vec<u8> {
         let item = [
-            explicit_element(0x0008, 0x0005, b"CS", b"ISO_IR 13"),
+            explicit_element(0x0008, 0x0005, b"CS", item_charset),
             explicit_element(0x3006, 0x0022, b"IS", b"1"),
-            explicit_element(0x3006, 0x0026, b"LO", HAN_IR13),
+            explicit_element(0x3006, 0x0026, b"LO", roi_name),
         ]
         .concat();
         let mut pixel = Vec::new();
@@ -5976,13 +5995,22 @@ mod tests {
     }
 
     /// The Implicit VR counterpart of `write_mixed_charset_file`: UTF-8 overall, with an
-    /// ISO_IR 13 item in a defined-length sequence, an undefined-length sequence and
-    /// native pixel data.
+    /// item in a character set dicom-rs ignores, in a defined-length sequence, an
+    /// undefined-length sequence and native pixel data.
     fn write_implicit_mixed_charset_file(path: &std::path::Path) -> Vec<u8> {
+        write_implicit_mixed_charset_file_with(path, ITEM_CHARSET_UNKNOWN_TO_DICOM_RS, HAN_G1_IR13)
+    }
+
+    /// `write_implicit_mixed_charset_file` with the item's character set and ROI name.
+    fn write_implicit_mixed_charset_file_with(
+        path: &std::path::Path,
+        item_charset: &[u8],
+        roi_name: &[u8],
+    ) -> Vec<u8> {
         let item = [
-            implicit_element(0x0008, 0x0005, b"ISO_IR 13"),
+            implicit_element(0x0008, 0x0005, item_charset),
             implicit_element(0x3006, 0x0022, b"1"),
-            implicit_element(0x3006, 0x0026, HAN_IR13),
+            implicit_element(0x3006, 0x0026, roi_name),
         ]
         .concat();
         let dataset = [
@@ -6083,7 +6111,7 @@ mod tests {
     #[test]
     fn implicit_vr_splice_updates_lengths_of_defined_length_items() {
         let path = temp_path("implicit-defined.dcm");
-        write_implicit_mixed_charset_file(&path);
+        write_implicit_mixed_charset_file_with(&path, b"ISO_IR 13", HAN_IR13);
         let mut nodes = open_nodes(path.to_str().unwrap()).unwrap().nodes;
         *find_element_mut(&mut nodes, &["(3006,0020)", "Item#0", "(3006,0026)"]).unwrap() =
             "ﾊﾝﾀﾞ PTV".to_string();
@@ -6816,12 +6844,13 @@ mod tests {
         assert!(contains(&saved, &[0xFC, 0xFF, 0xFC, 0xFF]));
     }
 
-    /// #8: values dicom-rs cannot write back are editable and saved by splicing, here
-    /// half-width katakana in an ISO_IR 13 item under a UTF-8 data set.
+    /// #8: half-width katakana in an ISO_IR 13 item under a UTF-8 data set is saved by
+    /// splicing, written as JIS X 0201 bytes. (Values dicom-rs cannot write back at all
+    /// are covered by `splice_saves_a_file_the_full_writer_refuses`.)
     #[test]
-    fn splice_saves_edits_to_values_dicom_rs_cannot_write() {
+    fn splice_saves_half_width_katakana_in_an_item() {
         let path = temp_path("splice-edit-read-only.dcm");
-        write_mixed_charset_file(&path);
+        write_mixed_charset_file_with(&path, b"ISO_IR 13", HAN_IR13);
         let path_text = path.to_str().unwrap();
         let mut nodes = open_nodes(path_text).unwrap().nodes;
         *find_element_mut(&mut nodes, &["(3006,0020)", "Item#0", "(3006,0026)"]).unwrap() =
@@ -6851,8 +6880,8 @@ mod tests {
     #[test]
     fn values_dicom_rs_cannot_write_stay_read_only_without_splicing() {
         let path = temp_path("raw-read-only.dcm");
-        let mut item = implicit_element(0x0008, 0x0005, b"ISO_IR 13");
-        item.extend(implicit_element(0x3006, 0x0026, HAN_IR13));
+        let mut item = implicit_element(0x0008, 0x0005, ITEM_CHARSET_UNKNOWN_TO_DICOM_RS);
+        item.extend(implicit_element(0x3006, 0x0026, HAN_G1_IR13));
         let dataset = [
             implicit_element(0x0008, 0x0005, b"ISO_IR 192"),
             implicit_element(0x0008, 0x0060, b"RTSTRUCT"),
@@ -6909,7 +6938,7 @@ mod tests {
     #[test]
     fn splice_adds_and_removes_elements() {
         let path = temp_path("splice-add-remove.dcm");
-        let original = write_mixed_charset_file(&path);
+        let original = write_mixed_charset_file_with(&path, b"ISO_IR 13", HAN_IR13);
         let path_text = path.to_str().unwrap();
         let mut nodes = open_nodes(path_text).unwrap().nodes;
         // Top level: add a study description (UTF-8), remove the patient ID.
@@ -7451,8 +7480,8 @@ mod tests {
         ob.extend_from_slice(b"OB\0\0");
         ob.extend_from_slice(&0_u32.to_le_bytes());
         let item = [
-            explicit_element(0x0008, 0x0005, b"CS", b"ISO_IR 13"),
-            explicit_element(0x3006, 0x0026, b"LO", HAN_IR13),
+            explicit_element(0x0008, 0x0005, b"CS", ITEM_CHARSET_UNKNOWN_TO_DICOM_RS),
+            explicit_element(0x3006, 0x0026, b"LO", HAN_G1_IR13),
         ]
         .concat();
         let dataset = [
@@ -8037,8 +8066,8 @@ mod tests {
     fn unordered_files_with_unwritable_text_warn_about_adding() {
         let path = temp_path("unordered-warning.dcm");
         let item = [
-            explicit_element(0x0008, 0x0005, b"CS", b"ISO_IR 13"),
-            explicit_element(0x3006, 0x0026, b"LO", HAN_IR13),
+            explicit_element(0x0008, 0x0005, b"CS", ITEM_CHARSET_UNKNOWN_TO_DICOM_RS),
+            explicit_element(0x3006, 0x0026, b"LO", HAN_G1_IR13),
         ]
         .concat();
         let dataset = [
