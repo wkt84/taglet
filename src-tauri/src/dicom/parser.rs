@@ -1235,6 +1235,11 @@ fn ensure_vrs_match_dictionary_in(
             DicomNode::Element {
                 vr, value, path, ..
             } => {
+                // Pixel Data is never written from the nodes, and its node can be a
+                // placeholder whose VR ("OB/OW") is not one.
+                if parsed == PIXEL_DATA {
+                    continue;
+                }
                 let vr = VR::from_str(vr).map_err(|_| format!("Unsupported VR {vr}"))?;
                 let unchanged_vr = obj.get(parsed).is_some_and(|element| element.vr() == vr);
                 if parsed == tags::PIXEL_REPRESENTATION {
@@ -6026,6 +6031,43 @@ mod tests {
         let nodes = open_nodes(path.to_str().unwrap()).unwrap().nodes;
         std::fs::remove_file(&path).ok();
         nodes
+    }
+
+    /// Images in Implicit VR files (e.g. CT) show their Pixel Data as a placeholder
+    /// whose VR is "OB/OW", which is not a VR: saving other edits must not parse it.
+    #[test]
+    fn implicit_vr_images_save_edits() {
+        let path = temp_path("implicit-image.dcm");
+        let mut pixel = Vec::new();
+        pixel.extend_from_slice(&[0xE0, 0x7F, 0x10, 0x00]);
+        pixel.extend_from_slice(&8_u32.to_le_bytes());
+        pixel.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let dataset = [
+            implicit_uid(0x0008, 0x0016, RTSTRUCT_SOP_CLASS),
+            implicit_uid(0x0008, 0x0018, "1.2.3.4"),
+            implicit_element(0x0008, 0x0060, b"CT"),
+            implicit_element(0x0010, 0x0020, b"ID001"),
+            implicit_element(0x0028, 0x0002, &1_u16.to_le_bytes()),
+            implicit_element(0x0028, 0x0010, &2_u16.to_le_bytes()),
+            implicit_element(0x0028, 0x0011, &2_u16.to_le_bytes()),
+            implicit_element(0x0028, 0x0100, &16_u16.to_le_bytes()),
+            implicit_element(0x0028, 0x0101, &16_u16.to_le_bytes()),
+            implicit_element(0x0028, 0x0102, &15_u16.to_le_bytes()),
+            implicit_element(0x0028, 0x0103, &0_u16.to_le_bytes()),
+            pixel,
+        ]
+        .concat();
+        write_part10_with(&path, uids::IMPLICIT_VR_LITTLE_ENDIAN, &dataset);
+        let mut nodes = open_nodes(path.to_str().unwrap()).unwrap().nodes;
+        *find_element_mut(&mut nodes, &["(0010,0020)"]).unwrap() = "ID002".to_string();
+        let saved = save_file(&path, &nodes);
+        std::fs::remove_file(&path).ok();
+
+        let reopened = reopen("implicit-image-reopened.dcm", &saved.unwrap());
+        assert_eq!(
+            value_and_editable(&reopened, "(0010,0020)"),
+            ("ID002".to_string(), true)
+        );
     }
 
     #[test]
