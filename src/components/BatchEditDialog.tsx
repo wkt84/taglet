@@ -180,7 +180,7 @@ export default function BatchEditDialog({ element, documents, activeDocumentId, 
           <button className="shrink-0 rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-600 disabled:opacity-45" disabled={applying || changes.length === 0} onClick={() => void apply()}>
             {applying
               ? (saveAfter ? 'Saving…' : 'Validating…')
-              : saveAfter ? `Apply ${changes.length} changes and save ${fileCount} files` : `Apply ${changes.length} changes`}
+              : saveAfter ? `Apply ${changes.length} changes and save ${fileCount} ${fileCount === 1 ? 'file' : 'files'}` : `Apply ${changes.length} changes`}
           </button>
         </div>
       </div>

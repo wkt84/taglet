@@ -8,8 +8,12 @@ export async function openMockFiles(
   viewerResponses: Record<string, unknown> = {},
   // Whole values of previews, by file and key (see src/data/fullValues.ts).
   fullValues: Record<string, Record<string, string>> = {},
-  // Saving these files fails with the message given.
-  saveErrors: Record<string, string> = {},
+  options: {
+    // Saving these files fails with the message given.
+    saveErrors?: Record<string, string>
+    // Opening or saving these files answers after this many milliseconds.
+    delays?: Record<string, number>
+  } = {},
 ) {
   // Inject the official Tauri mocks before React mounts; production code is untouched.
   await page.route('**/src/main.tsx', async (route) => {
@@ -21,9 +25,11 @@ export async function openMockFiles(
       const fixtureFiles = ${JSON.stringify(fixtureFiles)};
       const viewerResponses = ${JSON.stringify(viewerResponses)};
       const fullValues = ${JSON.stringify(fullValues)};
-      const saveErrors = ${JSON.stringify(saveErrors)};
+      const saveErrors = ${JSON.stringify(options.saveErrors ?? {})};
+      const delays = ${JSON.stringify(options.delays ?? {})};
+      const answerLater = (path) => new Promise((resolve) => setTimeout(resolve, delays[path] ?? 0));
       window.__testIpcCalls = [];
-      mockIPC((command, args) => {
+      mockIPC(async (command, args) => {
         window.__testIpcCalls.push({ command, args });
         if (command in viewerResponses) {
           const response = viewerResponses[command];
@@ -34,6 +40,7 @@ export async function openMockFiles(
           case 'take_launch_file_paths': return [];
           case 'plugin:dialog|open': return ${JSON.stringify([FILE_A, FILE_B, FILE_C])};
           case 'open_dicom_file': {
+            await answerLater(args.path);
             const file = fixtureFiles[args.path];
             if (!file) throw new Error('Unknown fixture: ' + args.path);
             // As the backend sends it (see src-tauri/src/dicom/wire.rs).
@@ -46,6 +53,7 @@ export async function openMockFiles(
           }
           case 'set_current_dicom_file': return null;
           case 'save_dicom_file':
+            await answerLater(args.path);
             if (args.path in saveErrors) throw saveErrors[args.path];
             return null;
           case 'validate_value': {

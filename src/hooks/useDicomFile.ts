@@ -84,10 +84,6 @@ function reason(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-function fileName(path: string) {
-  return path.split(/[\\/]/).pop() || path
-}
-
 function samePath(left: string[], right: string[]) {
   return left.length === right.length && left.every((part, index) => part === right[index])
 }
@@ -199,50 +195,80 @@ export function useDicomFile() {
     await invoke('set_current_dicom_file', { path: path ?? null })
   }, [])
 
+  // The backend's current file is the one the viewers read (and Save As saves from).
+  // Opening, selecting, closing and saving files set it, so they run one at a time, in
+  // order: otherwise one could set it after another made a different file active
+  // (e.g. a file opened from the system while saving after a batch edit).
+  const backendQueue = useRef<Promise<unknown>>(Promise.resolve())
+  const withBackendFile = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const run = backendQueue.current.then(task, task)
+    backendQueue.current = run.catch(() => {})
+    return run
+  }, [])
+
+  // The ref follows at once, for tasks that run before the next render.
+  const activate = useCallback((id?: string) => {
+    activeDocumentIdRef.current = id
+    setActiveDocumentId(id)
+  }, [])
+
+  // Make the active document the backend's current file again.
+  const setBackendToActive = useCallback(() => {
+    const active = documentsRef.current.find((document) => document.id === activeDocumentIdRef.current)
+    return setBackendCurrentPath(active?.filePath)
+  }, [setBackendCurrentPath])
+
   const selectDocument = useCallback(async (id: string) => {
     const document = documentsRef.current.find((current) => current.id === id)
     if (!document) return false
 
     setError(undefined)
     try {
-      await setBackendCurrentPath(document.filePath)
-      setActiveDocumentId(id)
+      await withBackendFile(async () => {
+        await setBackendCurrentPath(document.filePath)
+        activate(id)
+      })
       return true
     } catch (error) {
       setError(String(error))
       return false
     }
-  }, [setBackendCurrentPath])
+  }, [activate, setBackendCurrentPath, withBackendFile])
+
+  // Open the file at `path`, or select it if it is open. Run in the backend file queue.
+  const openPathNow = useCallback(async (path: string) => {
+    const existing = documentsRef.current.find((document) => document.filePath === path)
+    if (existing) {
+      await setBackendCurrentPath(existing.filePath)
+      activate(existing.id)
+      return
+    }
+
+    const started = performance.now()
+    const loaded = decodeOpenedFile(await invoke<WireFileContent>('open_dicom_file', { path }))
+    const received = performance.now()
+    // Before the state changes, which ends the timing once the nodes are shown.
+    recordOpen(path, started, received, loaded.open_ms)
+    const id = crypto.randomUUID()
+    setDocuments((current) => {
+      const next = [
+        ...current,
+        { id, filePath: path, fileMeta: loaded.file_meta, nodes: loaded.nodes, dirty: false },
+      ]
+      documentsRef.current = next
+      return next
+    })
+    activate(id)
+    if (loaded.warnings.length > 0) {
+      setWarnings((current) => [...current, ...loaded.warnings])
+    }
+  }, [activate, setBackendCurrentPath])
 
   const openPath = useCallback(async (path: string) => {
     setError(undefined)
     setLoading(true)
     try {
-      const existing = documentsRef.current.find((document) => document.filePath === path)
-      if (existing) {
-        await setBackendCurrentPath(existing.filePath)
-        setActiveDocumentId(existing.id)
-        return true
-      }
-
-      const started = performance.now()
-      const loaded = decodeOpenedFile(await invoke<WireFileContent>('open_dicom_file', { path }))
-      const received = performance.now()
-      // Before the state changes, which ends the timing once the nodes are shown.
-      recordOpen(path, started, received, loaded.open_ms)
-      const id = crypto.randomUUID()
-      setDocuments((current) => {
-        const next = [
-          ...current,
-          { id, filePath: path, fileMeta: loaded.file_meta, nodes: loaded.nodes, dirty: false },
-        ]
-        documentsRef.current = next
-        return next
-      })
-      setActiveDocumentId(id)
-      if (loaded.warnings.length > 0) {
-        setWarnings((current) => [...current, ...loaded.warnings])
-      }
+      await withBackendFile(() => openPathNow(path))
       return true
     } catch (error) {
       setError(String(error))
@@ -250,7 +276,7 @@ export function useDicomFile() {
     } finally {
       setLoading(false)
     }
-  }, [setBackendCurrentPath])
+  }, [openPathNow, withBackendFile])
 
   const openPaths = useCallback(async (paths: string[]) => {
     let opened = false
@@ -317,13 +343,13 @@ export function useDicomFile() {
     setError(undefined)
     setLoading(true)
     try {
-      await saveDocument(activeDocument.id)
+      await withBackendFile(() => saveDocument(activeDocument.id))
     } catch (error) {
       setError(String(error))
     } finally {
       setLoading(false)
     }
-  }, [activeDocument, saveDocument])
+  }, [activeDocument, saveDocument, withBackendFile])
 
   const saveFileAs = useCallback(async () => {
     if (!activeDocument) return
@@ -348,23 +374,26 @@ export function useDicomFile() {
       const savedNodes = current.nodes
       savingRef.current.add(activeDocument.id)
       locked = true
-      await setBackendCurrentPath(activeDocument.filePath)
-      const saveWarnings = await invoke<string[] | null>('save_dicom_file_as', { path: destination, nodes: savedNodes })
-      showSaveWarnings(saveWarnings)
-      updateDocument(activeDocument.id, (document) => ({
-        ...document,
-        filePath: destination,
-        ...(document.nodes === savedNodes
-          ? { nodes: withoutItemSources(document.nodes), dirty: false }
-          : {}),
-      }))
+      await withBackendFile(async () => {
+        // Saving as sets the destination current; the document is renamed to it.
+        await setBackendCurrentPath(current.filePath)
+        const saveWarnings = await invoke<string[] | null>('save_dicom_file_as', { path: destination, nodes: savedNodes })
+        showSaveWarnings(saveWarnings)
+        updateDocument(activeDocument.id, (document) => ({
+          ...document,
+          filePath: destination,
+          ...(document.nodes === savedNodes
+            ? { nodes: withoutItemSources(document.nodes), dirty: false }
+            : {}),
+        }))
+      })
     } catch (error) {
       setError(String(error))
     } finally {
       if (locked) savingRef.current.delete(activeDocument.id)
       setLoading(false)
     }
-  }, [activeDocument, setBackendCurrentPath, showSaveWarnings, updateDocument])
+  }, [activeDocument, setBackendCurrentPath, showSaveWarnings, updateDocument, withBackendFile])
 
   const closeDocument = useCallback((id = activeDocumentId) => {
     if (!id) return false
@@ -380,11 +409,12 @@ export function useDicomFile() {
 
     documentsRef.current = nextDocuments
     setDocuments(nextDocuments)
-    setActiveDocumentId(nextActive?.id)
+    activate(nextActive?.id)
     setError(undefined)
-    void setBackendCurrentPath(nextActive?.filePath)
+    // The active document when it runs: another may be opened meanwhile.
+    void withBackendFile(setBackendToActive).catch(() => {})
     return true
-  }, [activeDocument, activeDocumentId, documents, setBackendCurrentPath])
+  }, [activate, activeDocument, activeDocumentId, documents, setBackendToActive, withBackendFile])
 
   const closeFile = useCallback(() => closeDocument(), [closeDocument])
 
@@ -467,34 +497,37 @@ export function useDicomFile() {
     }
     if (!options.save || changed.length === 0) return true
 
-    // One file at a time: saving sets the backend's current file.
+    // One file at a time, as one task of the backend file queue: saving sets the
+    // backend's current file, which is the active one's again at the end.
     setLoading(true)
     const failures: string[] = []
-    for (const id of changed) {
-      try {
-        await saveDocument(id)
-      } catch (error) {
-        const path = documentsRef.current.find((document) => document.id === id)?.filePath ?? ''
-        failures.push(`${fileName(path)}: ${reason(error)}`)
+    const messages = await withBackendFile(async () => {
+      for (const id of changed) {
+        try {
+          await saveDocument(id)
+        } catch (error) {
+          // The whole path: files in different folders can have the same name.
+          const path = documentsRef.current.find((document) => document.id === id)?.filePath ?? ''
+          failures.push(`${path}: ${reason(error)}`)
+        }
       }
-    }
-    const messages = failures.length > 0
-      ? [
-          `Saved ${changed.length - failures.length} of ${changed.length} changed files. The others are still unsaved (*):`,
-          ...failures.map((failure) => `- ${failure}`),
-        ]
-      : []
-    try {
-      // The viewers read the active file.
-      const active = documentsRef.current.find((document) => document.id === activeDocumentIdRef.current)
-      await setBackendCurrentPath(active?.filePath)
-    } catch (error) {
-      messages.push(String(error))
-    }
+      const lines = failures.length > 0
+        ? [
+            `Saved ${changed.length - failures.length} of ${changed.length} changed files. The others are still unsaved (*):`,
+            ...failures.map((failure) => `- ${failure}`),
+          ]
+        : []
+      try {
+        await setBackendToActive()
+      } catch (error) {
+        lines.push(String(error))
+      }
+      return lines
+    })
     setLoading(false)
     if (messages.length > 0) setError(messages.join('\n'))
     return true
-  }, [saveDocument, setBackendCurrentPath])
+  }, [saveDocument, setBackendToActive, withBackendFile])
 
   const addItem = useCallback((sequencePath: string[]) => {
     if (!activeDocumentId) return

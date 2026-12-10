@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { BEAMS, MACHINE, FILE_A, FILE_B } from './fixtures'
+import { BEAMS, MACHINE, FILE_A, FILE_B, FILE_C, files } from './fixtures'
 import { openMockFiles, savedNodes } from './tauriMock'
 import { findTagOccurrences } from '../../src/data/batchEdit'
 import type { DicomNode } from '../../src/types/dicom'
@@ -127,7 +127,7 @@ test('saving after applying saves each changed file and keeps the active file cu
 })
 
 test('files that cannot be saved stay unsaved and say why', async ({ page }) => {
-  await openMockFiles(page, undefined, {}, {}, { [FILE_A]: 'Cannot save: the file changed on disk.' })
+  await openMockFiles(page, undefined, {}, {}, { saveErrors: { [FILE_A]: 'Cannot save: the file changed on disk.' } })
   // Another unsaved change in plan-b.dcm, which saving it saves too.
   await page.getByRole('button', { name: 'plan-b.dcm', exact: true }).click()
   await row(page, [MACHINE]).getByRole('button', { name: 'ROOT_MACHINE' }).click()
@@ -144,9 +144,31 @@ test('files that cannot be saved stay unsaved and say why', async ({ page }) => 
   await expect(dialog).not.toBeVisible()
   const alert = page.getByRole('alert')
   await expect(alert).toContainText('Saved 1 of 2 changed files.')
-  await expect(alert).toContainText('- plan-a.dcm: Cannot save: the file changed on disk.')
+  await expect(alert).toContainText('- /fixtures/plan-a.dcm: Cannot save: the file changed on disk.')
   await expect(page.getByRole('button', { name: 'plan-a.dcm*', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'plan-b.dcm', exact: true })).toBeVisible()
   const b = (await ipcCalls(page, 'save_dicom_file')).at(-1)!.args.nodes as DicomNode[]
   expect(findTagOccurrences(b, MACHINE).map(({ element }) => element.value)).toEqual(['EDITED_ROOT', ...Array(3).fill('NEW_MACHINE'), 'OTHER_MACHINE'])
+})
+
+test('files opened while saving after applying become active and current once the save is done', async ({ page }) => {
+  const opened = '/fixtures/opened-meanwhile.dcm'
+  await openMockFiles(page, { ...files, [opened]: files[FILE_C] }, {}, {}, { delays: { [FILE_A]: 300, [opened]: 400 } })
+  const dialog = await openBatch(page)
+  await dialog.getByLabel('New value').fill('NEW_MACHINE')
+  await dialog.getByLabel('Save after applying').check()
+  await dialog.getByRole('button', { name: 'Apply 2 changes and save 1 file' }).click()
+  await expect(dialog.getByRole('button', { name: 'Saving…' })).toBeVisible()
+  // As the operating system asks to open a file while saving.
+  await page.evaluate(async (path) => {
+    const { emit } = await import('/node_modules/@tauri-apps/api/event.js')
+    await emit('taglet://open-files', [path])
+  }, opened)
+  await expect(page.getByRole('heading', { name: 'Taglet - opened-meanwhile.dcm' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'plan-a.dcm', exact: true })).toBeVisible()
+  // The backend's current file, which the viewers read, is the active one.
+  const current = await page.evaluate(() => (window as unknown as { __testIpcCalls: Array<{ command: string; args: { path?: string | null } }> }).__testIpcCalls
+    .filter((call) => call.command === 'set_current_dicom_file' || call.command === 'open_dicom_file')
+    .at(-1)!.args.path)
+  expect(current).toBe(opened)
 })
