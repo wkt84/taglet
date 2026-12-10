@@ -172,3 +172,27 @@ test('files opened while saving after applying become active and current once th
     .at(-1)!.args.path)
   expect(current).toBe(opened)
 })
+
+test('saving while a file opened meanwhile is still opening waits, and keeps the active file current', async ({ page }) => {
+  const opened = '/fixtures/opened-meanwhile.dcm'
+  await openMockFiles(page, { ...files, [opened]: files[FILE_C] }, {}, {}, { delays: { [FILE_A]: 300, [opened]: 800 } })
+  const dialog = await openBatch(page)
+  await dialog.getByLabel('New value').fill('NEW_MACHINE')
+  await dialog.getByLabel('Save after applying').check()
+  await dialog.getByRole('button', { name: 'Apply 2 changes and save 1 file' }).click()
+  await expect(dialog.getByRole('button', { name: 'Saving…' })).toBeVisible()
+  await page.evaluate(async (path) => {
+    const { emit } = await import('/node_modules/@tauri-apps/api/event.js')
+    await emit('taglet://open-files', [path])
+  }, opened)
+  await expect(dialog).not.toBeVisible()
+  // The file is still opening: Save waits until it is open, and then saves it.
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Taglet - opened-meanwhile.dcm' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
+  const calls = await page.evaluate(() => (window as unknown as { __testIpcCalls: Array<{ command: string; args: { path?: string | null } }> }).__testIpcCalls)
+  expect(calls.filter((call) => call.command === 'save_dicom_file').map((call) => call.args.path)).toEqual([FILE_A, opened])
+  const current = calls.filter((call) => call.command === 'set_current_dicom_file' || call.command === 'open_dicom_file').at(-1)!.args.path
+  expect(current).toBe(opened)
+})

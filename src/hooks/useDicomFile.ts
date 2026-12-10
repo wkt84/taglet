@@ -195,17 +195,6 @@ export function useDicomFile() {
     await invoke('set_current_dicom_file', { path: path ?? null })
   }, [])
 
-  // The backend's current file is the one the viewers read (and Save As saves from).
-  // Opening, selecting, closing and saving files set it, so they run one at a time, in
-  // order: otherwise one could set it after another made a different file active
-  // (e.g. a file opened from the system while saving after a batch edit).
-  const backendQueue = useRef<Promise<unknown>>(Promise.resolve())
-  const withBackendFile = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
-    const run = backendQueue.current.then(task, task)
-    backendQueue.current = run.catch(() => {})
-    return run
-  }, [])
-
   // The ref follows at once, for tasks that run before the next render.
   const activate = useCallback((id?: string) => {
     activeDocumentIdRef.current = id
@@ -217,6 +206,28 @@ export function useDicomFile() {
     const active = documentsRef.current.find((document) => document.id === activeDocumentIdRef.current)
     return setBackendCurrentPath(active?.filePath)
   }, [setBackendCurrentPath])
+
+  // The backend's current file is the one the viewers read (and Save As saves from).
+  // Opening, selecting, closing and saving files set it, so they run one at a time, in
+  // order, and each ends with the active file current: otherwise one could set it after
+  // another made a different file active (e.g. a file opened from the system while
+  // saving after a batch edit). The page is busy while any is waiting.
+  const backendQueue = useRef<Promise<unknown>>(Promise.resolve())
+  const [queuedTasks, setQueuedTasks] = useState(0)
+  const withBackendFile = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    setQueuedTasks((count) => count + 1)
+    const run = async () => {
+      try {
+        return await task()
+      } finally {
+        await setBackendToActive().catch(() => {})
+        setQueuedTasks((count) => count - 1)
+      }
+    }
+    const result = backendQueue.current.then(run, run)
+    backendQueue.current = result.catch(() => {})
+    return result
+  }, [setBackendToActive])
 
   const selectDocument = useCallback(async (id: string) => {
     const document = documentsRef.current.find((current) => current.id === id)
@@ -411,10 +422,10 @@ export function useDicomFile() {
     setDocuments(nextDocuments)
     activate(nextActive?.id)
     setError(undefined)
-    // The active document when it runs: another may be opened meanwhile.
-    void withBackendFile(setBackendToActive).catch(() => {})
+    // Only makes the active document current, in turn (see `withBackendFile`).
+    void withBackendFile(async () => {}).catch(() => {})
     return true
-  }, [activate, activeDocument, activeDocumentId, documents, setBackendToActive, withBackendFile])
+  }, [activate, activeDocument, activeDocumentId, documents, withBackendFile])
 
   const closeFile = useCallback(() => closeDocument(), [closeDocument])
 
@@ -497,11 +508,11 @@ export function useDicomFile() {
     }
     if (!options.save || changed.length === 0) return true
 
-    // One file at a time, as one task of the backend file queue: saving sets the
-    // backend's current file, which is the active one's again at the end.
+    // One file at a time, as one task of the backend file queue (saving sets the
+    // backend's current file).
     setLoading(true)
     const failures: string[] = []
-    const messages = await withBackendFile(async () => {
+    await withBackendFile(async () => {
       for (const id of changed) {
         try {
           await saveDocument(id)
@@ -511,23 +522,16 @@ export function useDicomFile() {
           failures.push(`${path}: ${reason(error)}`)
         }
       }
-      const lines = failures.length > 0
-        ? [
-            `Saved ${changed.length - failures.length} of ${changed.length} changed files. The others are still unsaved (*):`,
-            ...failures.map((failure) => `- ${failure}`),
-          ]
-        : []
-      try {
-        await setBackendToActive()
-      } catch (error) {
-        lines.push(String(error))
-      }
-      return lines
     })
     setLoading(false)
-    if (messages.length > 0) setError(messages.join('\n'))
+    if (failures.length > 0) {
+      setError([
+        `Saved ${changed.length - failures.length} of ${changed.length} changed files. The others are still unsaved (*):`,
+        ...failures.map((failure) => `- ${failure}`),
+      ].join('\n'))
+    }
     return true
-  }, [saveDocument, setBackendToActive, withBackendFile])
+  }, [saveDocument, withBackendFile])
 
   const addItem = useCallback((sequencePath: string[]) => {
     if (!activeDocumentId) return
@@ -577,7 +581,8 @@ export function useDicomFile() {
       filePath,
       fileMeta,
       nodes,
-      loading,
+      // Also while files wait to be opened or saved (see `withBackendFile`).
+      loading: loading || queuedTasks > 0,
       dirty,
       error,
       warning: warnings[0],
@@ -616,6 +621,7 @@ export function useDicomFile() {
       loading,
       nodes,
       openFile,
+      queuedTasks,
       openPath,
       openPaths,
       saveFile,
