@@ -1,8 +1,9 @@
 //! Deflated Explicit VR Little Endian (#8).
 //!
 //! The data set after the file meta information is compressed with Deflate (RFC 1951,
-//! without a zlib or gzip wrapper; PS3.5 A.5). dicom-rs 0.7 knows this transfer syntax
-//! but can neither read nor write it, so Taglet inflates the data set itself: reading
+//! without a zlib or gzip wrapper; PS3.5 A.5). dicom-rs reads and writes it only with
+//! its optional `deflate` feature, and splicing needs the inflated bytes themselves, so
+//! Taglet inflates the data set itself: reading
 //! sees "the file meta information, then the inflated data set", which is Explicit VR
 //! Little Endian, and saving splices into that and deflates the result again.
 

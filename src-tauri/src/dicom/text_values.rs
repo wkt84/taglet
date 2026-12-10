@@ -22,7 +22,7 @@ use dicom_parser::stateful::decode::StatefulDecode;
 use dicom_transfer_syntax_registry::TransferSyntaxRegistry;
 
 use super::charset::{
-    dicom_rs_codec_after, dicom_rs_codec_is_byte_transparent, dicom_rs_round_trips,
+    dicom_rs_codec_after, dicom_rs_codec_keeps_taglet_text, dicom_rs_round_trips,
     is_charset_sensitive, TextCharset,
 };
 use super::deflate;
@@ -43,8 +43,9 @@ pub struct TextValue {
     /// Whether dicom-rs writes the original bytes back unchanged when the file is saved
     /// without changes.
     pub round_trips: bool,
-    /// Whether the value can be edited: dicom-rs reads and writes it byte for byte, so
-    /// Taglet can hand it the bytes it encodes itself.
+    /// Whether the value can be edited: dicom-rs reads and writes text byte for byte
+    /// with its codec, so Taglet can hand it the bytes it encodes itself (see
+    /// `dicom_rs_codec_keeps_taglet_text`).
     pub editable: bool,
 }
 
@@ -226,7 +227,7 @@ where
                             vr,
                             decoded: charset.decode(vr, &bytes),
                             round_trips: dicom_rs_round_trips(&dicom_rs_codec, vr, &bytes),
-                            editable: dicom_rs_codec_is_byte_transparent(&dicom_rs_codec),
+                            editable: dicom_rs_codec_keeps_taglet_text(&dicom_rs_codec),
                             read_codec: dicom_rs_codec.clone(),
                             bytes,
                         },
