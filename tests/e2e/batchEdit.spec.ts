@@ -101,3 +101,52 @@ test('validation errors apply nothing and a corrected empty value can clear tags
   nodes = await savedNodes(page, FILE_A) as DicomNode[]
   expect(findTagOccurrences(nodes, MACHINE, [BEAMS]).map(({ element }) => element.value)).toEqual(['', ''])
 })
+
+function ipcCalls(page: Page, command: string) {
+  return page.evaluate((wanted) => (window as unknown as { __testIpcCalls: Array<{ command: string; args: { path?: string | null; nodes?: unknown } }> }).__testIpcCalls
+    .filter((call) => call.command === wanted), command)
+}
+
+test('saving after applying saves each changed file and keeps the active file current', async ({ page }) => {
+  const dialog = await openBatch(page)
+  await dialog.getByLabel('Files').selectOption('multiple')
+  await dialog.getByRole('button', { name: 'Select all files' }).click()
+  await dialog.getByLabel('New value').fill('NEW_MACHINE')
+  await expect(dialog.getByText('Changes remain unsaved.', { exact: false })).toBeVisible()
+  await dialog.getByLabel('Save after applying').check()
+  await dialog.getByRole('button', { name: 'Apply 5 changes and save 2 files' }).click()
+  await expect(dialog).not.toBeVisible()
+  await expect(page.getByRole('button', { name: 'plan-a.dcm', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'plan-b.dcm', exact: true })).toBeVisible()
+  const saves = await ipcCalls(page, 'save_dicom_file')
+  expect(saves.map((call) => call.args.path)).toEqual([FILE_A, FILE_B])
+  const b = saves[1].args.nodes as DicomNode[]
+  expect(findTagOccurrences(b, MACHINE, [BEAMS]).map(({ element }) => element.value)).toEqual(Array(3).fill('NEW_MACHINE'))
+  // The file without the tag is not saved, and the viewers read the active file again.
+  expect((await ipcCalls(page, 'set_current_dicom_file')).at(-1)!.args.path).toBe(FILE_A)
+})
+
+test('files that cannot be saved stay unsaved and say why', async ({ page }) => {
+  await openMockFiles(page, undefined, {}, {}, { [FILE_A]: 'Cannot save: the file changed on disk.' })
+  // Another unsaved change in plan-b.dcm, which saving it saves too.
+  await page.getByRole('button', { name: 'plan-b.dcm', exact: true }).click()
+  await row(page, [MACHINE]).getByRole('button', { name: 'ROOT_MACHINE' }).click()
+  await row(page, [MACHINE]).getByRole('textbox').fill('EDITED_ROOT')
+  await row(page, [MACHINE]).getByRole('textbox').press('Enter')
+  await page.getByRole('button', { name: 'plan-a.dcm', exact: true }).click()
+  const dialog = await openBatch(page)
+  await dialog.getByLabel('Files').selectOption('multiple')
+  await dialog.getByRole('button', { name: 'Select all files' }).click()
+  await dialog.getByLabel('New value').fill('NEW_MACHINE')
+  await dialog.getByLabel('Save after applying').check()
+  await expect(dialog.getByText('Also saves the other unsaved changes in plan-b.dcm.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Apply 5 changes and save 2 files' }).click()
+  await expect(dialog).not.toBeVisible()
+  const alert = page.getByRole('alert')
+  await expect(alert).toContainText('Saved 1 of 2 changed files.')
+  await expect(alert).toContainText('- plan-a.dcm: Cannot save: the file changed on disk.')
+  await expect(page.getByRole('button', { name: 'plan-a.dcm*', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'plan-b.dcm', exact: true })).toBeVisible()
+  const b = (await ipcCalls(page, 'save_dicom_file')).at(-1)!.args.nodes as DicomNode[]
+  expect(findTagOccurrences(b, MACHINE).map(({ element }) => element.value)).toEqual(['EDITED_ROOT', ...Array(3).fill('NEW_MACHINE'), 'OTHER_MACHINE'])
+})

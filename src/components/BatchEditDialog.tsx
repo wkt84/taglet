@@ -11,7 +11,7 @@ type Props = {
   documents: DicomDocument[]
   activeDocumentId: string
   error?: string
-  onApply: (changes: BatchValueChange[]) => Promise<boolean>
+  onApply: (changes: BatchValueChange[], options: { save: boolean }) => Promise<boolean>
   onClose: () => void
 }
 
@@ -27,6 +27,7 @@ export default function BatchEditDialog({ element, documents, activeDocumentId, 
   const [value, setValue] = useState(element.value)
   const [applying, setApplying] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [saveAfter, setSaveAfter] = useState(false)
   const targetDocuments = documents.filter((document) => multipleFiles ? selectedFiles.has(document.id) : document.id === activeDocumentId)
   const preview = targetDocuments.map((document) => ({
     document,
@@ -35,7 +36,10 @@ export default function BatchEditDialog({ element, documents, activeDocumentId, 
   const changes = preview.flatMap(({ document, matches }) => matches
     .filter(({ element: match }) => canBatchEdit(match) && !holdsValue(match, value) && !excluded.has(occurrenceKey(document.id, match.path)))
     .map(({ element: match }): BatchValueChange => ({ documentId: document.id, path: match.path, previousValue: match.value, previousIsPreview: isPreview(match), value })))
-  const fileCount = new Set(changes.map((change) => change.documentId)).size
+  const changedIds = new Set(changes.map((change) => change.documentId))
+  const fileCount = changedIds.size
+  // Saving writes whole files, with any other unsaved changes they have.
+  const otherUnsaved = documents.filter((document) => changedIds.has(document.id) && document.dirty)
 
   useEffect(() => {
     function escape(event: KeyboardEvent) {
@@ -50,7 +54,7 @@ export default function BatchEditDialog({ element, documents, activeDocumentId, 
     setApplying(true)
     setFailed(false)
     try {
-      if (await onApply(changes)) onClose()
+      if (await onApply(changes, { save: saveAfter })) onClose()
       else setFailed(true)
     } catch {
       setFailed(true)
@@ -159,8 +163,25 @@ export default function BatchEditDialog({ element, documents, activeDocumentId, 
           {failed ? <p role="alert" className="mt-3 rounded bg-red-50 p-3 text-sm text-red-700">{error ?? 'Could not apply changes. Review the targets and try again.'}</p> : null}
         </div>
         <div className="flex items-center justify-between gap-4 border-t border-slate-200 px-4 py-3">
-          <p className="text-xs text-slate-500">Changes remain unsaved. Use Save or Save As for each changed file.</p>
-          <button className="shrink-0 rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-600 disabled:opacity-45" disabled={applying || changes.length === 0} onClick={() => void apply()}>{applying ? 'Validating…' : `Apply ${changes.length} changes`}</button>
+          <div className="min-w-0 space-y-1 text-xs text-slate-500">
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input type="checkbox" disabled={applying} checked={saveAfter} onChange={(event) => setSaveAfter(event.target.checked)} />
+              Save after applying
+            </label>
+            {saveAfter ? (
+              <p>Each changed file is saved over itself. Files that cannot be saved stay unsaved, with the reason shown.</p>
+            ) : (
+              <p>Changes remain unsaved. Use Save or Save As for each changed file.</p>
+            )}
+            {saveAfter && otherUnsaved.length > 0 ? (
+              <p className="text-amber-700">Also saves the other unsaved changes in {otherUnsaved.map((document) => document.filePath.split(/[\\/]/).pop()).join(', ')}.</p>
+            ) : null}
+          </div>
+          <button className="shrink-0 rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-600 disabled:opacity-45" disabled={applying || changes.length === 0} onClick={() => void apply()}>
+            {applying
+              ? (saveAfter ? 'Saving…' : 'Validating…')
+              : saveAfter ? `Apply ${changes.length} changes and save ${fileCount} files` : `Apply ${changes.length} changes`}
+          </button>
         </div>
       </div>
     </div>

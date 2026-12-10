@@ -8,6 +8,8 @@ export async function openMockFiles(
   viewerResponses: Record<string, unknown> = {},
   // Whole values of previews, by file and key (see src/data/fullValues.ts).
   fullValues: Record<string, Record<string, string>> = {},
+  // Saving these files fails with the message given.
+  saveErrors: Record<string, string> = {},
 ) {
   // Inject the official Tauri mocks before React mounts; production code is untouched.
   await page.route('**/src/main.tsx', async (route) => {
@@ -19,6 +21,7 @@ export async function openMockFiles(
       const fixtureFiles = ${JSON.stringify(fixtureFiles)};
       const viewerResponses = ${JSON.stringify(viewerResponses)};
       const fullValues = ${JSON.stringify(fullValues)};
+      const saveErrors = ${JSON.stringify(saveErrors)};
       window.__testIpcCalls = [];
       mockIPC((command, args) => {
         window.__testIpcCalls.push({ command, args });
@@ -41,8 +44,10 @@ export async function openMockFiles(
             if (value === undefined) throw new Error('Unknown whole value: ' + args.path + ' ' + args.key);
             return value;
           }
-          case 'set_current_dicom_file':
-          case 'save_dicom_file': return null;
+          case 'set_current_dicom_file': return null;
+          case 'save_dicom_file':
+            if (args.path in saveErrors) throw saveErrors[args.path];
+            return null;
           case 'validate_value': {
             // SH success/failure only; actual VR rules are tested in Rust.
             const valid = args.vr !== 'SH' || args.value.length <= 16;

@@ -80,6 +80,14 @@ function syncFileMetaFromNodes(fileMeta: DicomNode[], nodes: DicomNode[]) {
   ))
 }
 
+function reason(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function fileName(path: string) {
+  return path.split(/[\\/]/).pop() || path
+}
+
 function samePath(left: string[], right: string[]) {
   return left.length === right.length && left.every((part, index) => part === right[index])
 }
@@ -148,6 +156,8 @@ export function useDicomFile() {
   const [documents, setDocuments] = useState<DicomDocument[]>([])
   const documentsRef = useRef<DicomDocument[]>([])
   const [activeDocumentId, setActiveDocumentId] = useState<string>()
+  const activeDocumentIdRef = useRef<string>()
+  activeDocumentIdRef.current = activeDocumentId
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string>()
   const [warnings, setWarnings] = useState<string[]>([])
@@ -275,35 +285,45 @@ export function useDicomFile() {
     }
   }, [openPaths])
 
+  // Save an open document as it is now, over its file. Throws why it was not saved.
+  const saveDocument = useCallback(async (id: string) => {
+    const document = documentsRef.current.find((current) => current.id === id)
+    if (!document) throw new Error('The file is no longer open.')
+    if (savingRef.current.has(id)) throw new Error('The file is already being saved.')
+    const savedNodes = document.nodes
+    savingRef.current.add(id)
+    try {
+      await setBackendCurrentPath(document.filePath)
+      const saveWarnings = await invoke<string[] | null>('save_dicom_file', {
+        path: document.filePath,
+        nodes: savedNodes,
+      })
+      showSaveWarnings(saveWarnings)
+      // The saved file's items are the shown ones, in order.
+      updateDocument(id, (current) => (
+        current.nodes === savedNodes
+          ? { ...current, nodes: withoutItemSources(current.nodes), dirty: false }
+          : current
+      ))
+    } finally {
+      savingRef.current.delete(id)
+    }
+  }, [setBackendCurrentPath, showSaveWarnings, updateDocument])
+
   const saveFile = useCallback(async () => {
     if (!activeDocument) return
     // Already being saved (e.g. by Save As): its loading state is the other save's.
     if (savingRef.current.has(activeDocument.id)) return
     setError(undefined)
     setLoading(true)
-    const savedNodes = documentsRef.current.find((document) => document.id === activeDocument.id)?.nodes
-      ?? activeDocument.nodes
-    savingRef.current.add(activeDocument.id)
     try {
-      await setBackendCurrentPath(activeDocument.filePath)
-      const saveWarnings = await invoke<string[] | null>('save_dicom_file', {
-        path: activeDocument.filePath,
-        nodes: savedNodes,
-      })
-      showSaveWarnings(saveWarnings)
-      // The saved file's items are the shown ones, in order.
-      updateDocument(activeDocument.id, (document) => (
-        document.nodes === savedNodes
-          ? { ...document, nodes: withoutItemSources(document.nodes), dirty: false }
-          : document
-      ))
+      await saveDocument(activeDocument.id)
     } catch (error) {
       setError(String(error))
     } finally {
-      savingRef.current.delete(activeDocument.id)
       setLoading(false)
     }
-  }, [activeDocument, setBackendCurrentPath, showSaveWarnings, updateDocument])
+  }, [activeDocument, saveDocument])
 
   const saveFileAs = useCallback(async () => {
     if (!activeDocument) return
@@ -412,7 +432,12 @@ export function useDicomFile() {
     return true
   }, [activeDocument, updateDocument])
 
-  const batchUpdateValues = useCallback(async (changes: BatchValueChange[]) => {
+  /**
+   * Apply batch edit changes, and with `save`, save the files they change. Returns
+   * whether the changes were applied; files that could not be saved stay unsaved, and
+   * the error says which and why.
+   */
+  const batchUpdateValues = useCallback(async (changes: BatchValueChange[], options: { save?: boolean } = {}) => {
     setError(undefined)
     if (changes.length === 0) return false
     if (changes.some((change) => savingRef.current.has(change.documentId))) {
@@ -420,6 +445,7 @@ export function useDicomFile() {
       return false
     }
     const snapshot = documentsRef.current
+    const changed: string[] = []
     try {
       await validateBatchValueChanges(snapshot, changes, (vr, value) => invoke<ValidationResult>('validate_value', { vr, value }))
       if (documentsRef.current !== snapshot || changes.some((change) => savingRef.current.has(change.documentId))) {
@@ -429,17 +455,46 @@ export function useDicomFile() {
         const edits = changes.filter((change) => change.documentId === document.id
           && (change.previousIsPreview === true || change.value !== change.previousValue))
         if (edits.length === 0) return document
+        changed.push(document.id)
         const nodes = applyBatchValueChanges(document.nodes, edits)
         return { ...document, nodes, fileMeta: syncFileMetaFromNodes(document.fileMeta, nodes), dirty: true }
       })
       documentsRef.current = next
       setDocuments(next)
-      return true
     } catch (error) {
       setError(String(error))
       return false
     }
-  }, [])
+    if (!options.save || changed.length === 0) return true
+
+    // One file at a time: saving sets the backend's current file.
+    setLoading(true)
+    const failures: string[] = []
+    for (const id of changed) {
+      try {
+        await saveDocument(id)
+      } catch (error) {
+        const path = documentsRef.current.find((document) => document.id === id)?.filePath ?? ''
+        failures.push(`${fileName(path)}: ${reason(error)}`)
+      }
+    }
+    const messages = failures.length > 0
+      ? [
+          `Saved ${changed.length - failures.length} of ${changed.length} changed files. The others are still unsaved (*):`,
+          ...failures.map((failure) => `- ${failure}`),
+        ]
+      : []
+    try {
+      // The viewers read the active file.
+      const active = documentsRef.current.find((document) => document.id === activeDocumentIdRef.current)
+      await setBackendCurrentPath(active?.filePath)
+    } catch (error) {
+      messages.push(String(error))
+    }
+    setLoading(false)
+    if (messages.length > 0) setError(messages.join('\n'))
+    return true
+  }, [saveDocument, setBackendCurrentPath])
 
   const addItem = useCallback((sequencePath: string[]) => {
     if (!activeDocumentId) return
