@@ -162,6 +162,8 @@ RT Plan の Beam's Eye View を表示します。
 - leaf width
 - collimator angle
 
+倍率、zoom、表示位置は、同じ RT Plan の beam 間で共通です。RT Plan に位置がない Jaw や、leaf の境界がない MLC は描かず、その旨を表示します。
+
 ### RT Structure Viewer
 
 RT Structure Set の輪郭をスライスごとに表示します。

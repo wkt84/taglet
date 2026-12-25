@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { jawPositions, leafPairBoundaries, planExtent } from '../data/bevGeometry'
 import type {
   RtPlanBeam,
-  RtPlanBeamLimitingDeviceDefinition,
   RtPlanBevInfo,
   RtPlanControlPoint,
 } from '../types/dicom'
@@ -10,6 +10,13 @@ import type {
 type Props = {
   onClose: () => void
 }
+
+type BevView = {
+  zoom: number
+  pan: { x: number; y: number }
+}
+
+const FIT_VIEW: BevView = { zoom: 1, pan: { x: 0, y: 0 } }
 
 function valueText(value: unknown) {
   if (value === undefined || value === null || value === '') return '-'
@@ -31,10 +38,6 @@ function controlPointLabel(controlPoint: RtPlanControlPoint) {
   return `Control Point ${index}`
 }
 
-function findDevice(controlPoint: RtPlanControlPoint, names: string[]) {
-  return controlPoint.devices.find((device) => names.includes(device.device_type.toUpperCase()))
-}
-
 function isMlcType(deviceType: string) {
   return /^MLC[XY]/.test(deviceType.toUpperCase())
 }
@@ -50,23 +53,6 @@ function findDeviceDefinition(beam: RtPlanBeam, deviceType: string) {
   const normalized = deviceType.toUpperCase()
   return beam.devices.find((device) => device.device_type.toUpperCase() === normalized)
     ?? beam.devices.find((device) => normalized.startsWith(device.device_type.toUpperCase()))
-}
-
-function apertureExtent(beam: RtPlanBeam) {
-  let maxAbs = 100
-  for (const controlPoint of beam.control_points) {
-    for (const device of controlPoint.devices) {
-      for (const position of device.positions) {
-        maxAbs = Math.max(maxAbs, Math.abs(position))
-      }
-    }
-  }
-  for (const device of beam.devices) {
-    for (const boundary of device.leaf_position_boundaries) {
-      maxAbs = Math.max(maxAbs, Math.abs(boundary))
-    }
-  }
-  return Math.ceil(maxAbs / 50) * 50
 }
 
 function pointsToSvg(value: number, extent: number, size: number) {
@@ -91,42 +77,37 @@ function gridValues(extent: number, step: number) {
   return values
 }
 
-function boundaryPairs(
-  definition: RtPlanBeamLimitingDeviceDefinition | undefined,
-  pairCount: number,
-  fallbackStart: number,
-  fallbackEnd: number,
-) {
-  const boundaries = definition?.leaf_position_boundaries
-  if (boundaries && boundaries.length >= pairCount + 1) {
-    return Array.from({ length: pairCount }, (_, index) => [
-      boundaries[index],
-      boundaries[index + 1],
-    ])
-  }
-
-  const step = (fallbackEnd - fallbackStart) / pairCount
-  return Array.from({ length: pairCount }, (_, index) => [
-    fallbackStart + index * step,
-    fallbackStart + (index + 1) * step,
-  ])
+type BevCanvasProps = {
+  beam: RtPlanBeam
+  controlPoint: RtPlanControlPoint
+  extent: number
+  view: BevView
+  onViewChange: (update: (view: BevView) => BevView) => void
 }
 
-function BevCanvas({ beam, controlPoint }: { beam: RtPlanBeam; controlPoint: RtPlanControlPoint }) {
+function BevCanvas({ beam, controlPoint, extent, view, onViewChange }: BevCanvasProps) {
   const size = 560
   const dragStartRef = useRef<{ x: number; y: number }>()
-  const [zoom, setZoom] = useState(1)
-  const [pan, setPan] = useState({ x: 0, y: 0 })
-  const extent = useMemo(() => apertureExtent(beam), [beam])
-  const xDevice = findDevice(controlPoint, ['ASYMX', 'X'])
-  const yDevice = findDevice(controlPoint, ['ASYMY', 'Y'])
+  const { zoom, pan } = view
+  const changeZoom = (factor: number) => onViewChange((value) => ({ ...value, zoom: zoomBy(value.zoom, factor) }))
   const mlcDevices = controlPoint.devices.filter((device) => isMlcType(device.device_type))
-  const x = xDevice?.positions.length === 2 ? xDevice.positions : [-extent / 2, extent / 2]
-  const y = yDevice?.positions.length === 2 ? yDevice.positions : [-extent / 2, extent / 2]
-  const left = Math.min(pointsToSvg(x[0], extent, size), pointsToSvg(x[1], extent, size))
-  const right = Math.max(pointsToSvg(x[0], extent, size), pointsToSvg(x[1], extent, size))
-  const top = Math.min(pointsToSvg(-y[0], extent, size), pointsToSvg(-y[1], extent, size))
-  const bottom = Math.max(pointsToSvg(-y[0], extent, size), pointsToSvg(-y[1], extent, size))
+  const jawX = jawPositions(controlPoint, 'X')
+  const jawY = jawPositions(controlPoint, 'Y')
+  // Without jaw positions the band runs across the whole view, and no edge is drawn on that axis.
+  const left = jawX ? pointsToSvg(jawX[0], extent, size) : 0
+  const right = jawX ? pointsToSvg(jawX[1], extent, size) : size
+  const top = jawY ? pointsToSvg(-jawY[1], extent, size) : 0
+  const bottom = jawY ? pointsToSvg(-jawY[0], extent, size) : size
+  const mlcLeaves = mlcDevices.map((device) => (
+    leafPairBoundaries(findDeviceDefinition(beam, device.device_type), device)
+  ))
+  const notices = [
+    ...(jawX ? [] : ['X jaw: not drawn (no valid positions in the plan)']),
+    ...(jawY ? [] : ['Y jaw: not drawn (no valid positions in the plan)']),
+    ...mlcDevices.flatMap((device, index) => (
+      mlcLeaves[index] ? [] : [`${device.device_type}: not drawn (leaf boundaries are missing or do not match the positions)`]
+    )),
+  ]
   const collimatorAngle = controlPoint.collimator_angle ?? 0
   const svgRotationAngle = -collimatorAngle
   const viewBoxSize = size / zoom
@@ -137,14 +118,11 @@ function BevCanvas({ beam, controlPoint }: { beam: RtPlanBeam; controlPoint: RtP
   return (
     <div className="relative h-full w-full bg-slate-950">
       <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded bg-slate-900/85 p-1 text-xs text-slate-100 shadow">
-        <button className="rounded px-2 py-1 hover:bg-slate-700" onClick={() => setZoom((value) => zoomBy(value, 1.25))}>+</button>
-        <button className="rounded px-2 py-1 hover:bg-slate-700" onClick={() => setZoom((value) => zoomBy(value, 0.8))}>-</button>
+        <button className="rounded px-2 py-1 hover:bg-slate-700" onClick={() => changeZoom(1.25)}>+</button>
+        <button className="rounded px-2 py-1 hover:bg-slate-700" onClick={() => changeZoom(0.8)}>-</button>
         <button
           className="rounded px-2 py-1 hover:bg-slate-700"
-          onClick={() => {
-            setZoom(1)
-            setPan({ x: 0, y: 0 })
-          }}
+          onClick={() => onViewChange(() => FIT_VIEW)}
         >
           Fit
         </button>
@@ -156,7 +134,7 @@ function BevCanvas({ beam, controlPoint }: { beam: RtPlanBeam; controlPoint: RtP
         role="img"
         onWheel={(event) => {
           event.preventDefault()
-          setZoom((value) => zoomBy(value, event.deltaY < 0 ? 1.12 : 1 / 1.12))
+          changeZoom(event.deltaY < 0 ? 1.12 : 1 / 1.12)
         }}
         onPointerDown={(event) => {
           dragStartRef.current = { x: event.clientX, y: event.clientY }
@@ -169,9 +147,9 @@ function BevCanvas({ beam, controlPoint }: { beam: RtPlanBeam; controlPoint: RtP
           const dx = event.clientX - dragStartRef.current.x
           const dy = event.clientY - dragStartRef.current.y
           dragStartRef.current = { x: event.clientX, y: event.clientY }
-          setPan((value) => ({
-            x: value.x + dx * unitPerPixel,
-            y: value.y + dy * unitPerPixel,
+          onViewChange((value) => ({
+            ...value,
+            pan: { x: value.pan.x + dx * unitPerPixel, y: value.pan.y + dy * unitPerPixel },
           }))
         }}
         onPointerUp={(event) => {
@@ -199,18 +177,10 @@ function BevCanvas({ beam, controlPoint }: { beam: RtPlanBeam; controlPoint: RtP
           {mlcDevices.map((mlcDevice, deviceIndex) => {
             const normalizedType = mlcDevice.device_type.toUpperCase()
             const axis = mlcAxis(normalizedType)
-            const mlcPairs = Math.floor(mlcDevice.positions.length / 2)
-            const mlcDefinition = findDeviceDefinition(beam, normalizedType)
-            const leafBoundaries = mlcPairs > 0
-              ? boundaryPairs(
-                  mlcDefinition,
-                  mlcPairs,
-                  axis === 'Y' ? x[0] : y[0],
-                  axis === 'Y' ? x[1] : y[1],
-                )
-              : []
+            const leafBoundaries = mlcLeaves[deviceIndex]
             const fill = deviceIndex % 2 === 0 ? '#f59e0b66' : '#a855f766'
-            if (!axis || mlcPairs === 0) return null
+            if (!axis || !leafBoundaries) return null
+            const mlcPairs = leafBoundaries.length
 
             return Array.from({ length: mlcPairs }, (_, index) => {
               const bank1 = mlcDevice.positions[index]
@@ -273,15 +243,25 @@ function BevCanvas({ beam, controlPoint }: { beam: RtPlanBeam; controlPoint: RtP
               )
             })
           })}
-          <rect
-            x={left}
-            y={top}
-            width={Math.max(1, right - left)}
-            height={Math.max(1, bottom - top)}
-            fill="#38bdf82a"
-            stroke="#38bdf8"
-            strokeWidth="2"
-          />
+          {jawX || jawY ? (
+            <rect
+              x={left}
+              y={top}
+              width={Math.max(1, right - left)}
+              height={Math.max(1, bottom - top)}
+              fill="#38bdf82a"
+              stroke={jawX && jawY ? '#38bdf8' : 'none'}
+              strokeWidth="2"
+            />
+          ) : null}
+          {jawX && !jawY ? jawX.map((value, index) => {
+            const position = pointsToSvg(value, extent, size)
+            return <line key={index} data-jaw="X" x1={position} y1="0" x2={position} y2={size} stroke="#38bdf8" strokeWidth="2" />
+          }) : null}
+          {jawY && !jawX ? jawY.map((value, index) => {
+            const position = pointsToSvg(-value, extent, size)
+            return <line key={index} data-jaw="Y" x1="0" y1={position} x2={size} y2={position} stroke="#38bdf8" strokeWidth="2" />
+          }) : null}
         </g>
         {collimatorAngle ? (
           <text x="12" y="44" fill="#cbd5e1" fontSize="13">
@@ -292,6 +272,11 @@ function BevCanvas({ beam, controlPoint }: { beam: RtPlanBeam; controlPoint: RtP
           +/- {extent} mm
         </text>
       </svg>
+      {notices.length > 0 ? (
+        <ul className="pointer-events-none absolute bottom-3 left-3 rounded bg-slate-900/85 px-2 py-1 text-xs text-amber-200">
+          {notices.map((notice) => <li key={notice}>{notice}</li>)}
+        </ul>
+      ) : null}
     </div>
   )
 }
@@ -300,6 +285,8 @@ export default function BevViewer({ onClose }: Props) {
   const [info, setInfo] = useState<RtPlanBevInfo>()
   const [beamIndex, setBeamIndex] = useState(0)
   const [controlPointIndex, setControlPointIndex] = useState(0)
+  // Kept here rather than in BevCanvas so that all beams of the plan share the zoom and position.
+  const [view, setView] = useState(FIT_VIEW)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
 
@@ -313,6 +300,7 @@ export default function BevViewer({ onClose }: Props) {
           setInfo(value)
           setBeamIndex(0)
           setControlPointIndex(0)
+          setView(FIT_VIEW)
         }
       })
       .catch((error) => {
@@ -328,6 +316,7 @@ export default function BevViewer({ onClose }: Props) {
   }, [])
 
   const selectedBeam = info?.beams[beamIndex]
+  const extent = useMemo(() => planExtent(info?.beams ?? []), [info])
   const selectedControlPoint = selectedBeam?.control_points[controlPointIndex]
   const deviceSummary = useMemo(
     () => selectedControlPoint?.devices.map((device) => (
@@ -353,7 +342,13 @@ export default function BevViewer({ onClose }: Props) {
             ) : error ? (
               <span className="max-w-md text-sm text-red-300">{error}</span>
             ) : info?.supported && selectedControlPoint ? (
-              <BevCanvas key={selectedBeam.beam_index} beam={selectedBeam} controlPoint={selectedControlPoint} />
+              <BevCanvas
+                beam={selectedBeam}
+                controlPoint={selectedControlPoint}
+                extent={extent}
+                view={view}
+                onViewChange={setView}
+              />
             ) : (
               <div className="max-w-md text-center text-sm">
                 <div className="font-medium">BEV is not available.</div>
