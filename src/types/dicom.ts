@@ -100,6 +100,11 @@ export type RtPlanBeam = {
   beam_index: number
   beam_number?: number | null
   beam_name?: string | null
+  /** Patient Position of the patient setup the beam refers to. */
+  patient_position?: string | null
+  source_axis_distance?: number | null
+  /** An OXRAY beam (O-ring machine with a gimbal): the couch angle is the angle of the ring. */
+  has_gimbal: boolean
   devices: RtPlanBeamLimitingDeviceDefinition[]
   control_points: RtPlanControlPoint[]
 }
@@ -113,13 +118,26 @@ export type RtPlanBeamLimitingDeviceDefinition = {
 export type RtPlanControlPoint = {
   control_point_index: number
   nominal_index?: number | null
-  gantry_angle?: number | null
-  gantry_angle_inherited: boolean
-  collimator_angle?: number | null
-  collimator_angle_inherited: boolean
-  couch_angle?: number | null
-  couch_angle_inherited: boolean
+  gantry_angle: RtPlanNumber
+  gantry_rotation_direction?: string | null
+  collimator_angle: RtPlanNumber
+  couch_angle: RtPlanNumber
+  table_top_eccentric_angle: RtPlanNumber
+  table_top_pitch_angle: RtPlanNumber
+  table_top_roll_angle: RtPlanNumber
+  gantry_pitch_angle: RtPlanNumber
+  gimbal_pan_angle: RtPlanNumber
+  gimbal_tilt_angle: RtPlanNumber
   devices: RtPlanBeamLimitingDevicePosition[]
+}
+
+/** The number in effect at a control point. */
+export type RtPlanNumber = {
+  value?: number | null
+  /** The value comes from an earlier control point. */
+  inherited: boolean
+  /** The plan has a value that is not a single number. */
+  unreadable: boolean
 }
 
 export type RtPlanBeamLimitingDevicePosition = {

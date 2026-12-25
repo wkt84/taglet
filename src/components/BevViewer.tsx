@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { jawPositions, leafPairBoundaries, planExtent } from '../data/bevGeometry'
+import { arcText, orientationLabels, patientToBev, signedAngle } from '../data/beamDirection'
+import { findDeviceDefinition, jawPositions, leafPairBoundaries, mlcAxis, planExtent } from '../data/bevGeometry'
+import { MANNEQUIN, visibleFaces } from '../data/scene3d'
 import type {
   RtPlanBeam,
   RtPlanBevInfo,
   RtPlanControlPoint,
+  RtPlanNumber,
 } from '../types/dicom'
+import BeamDirectionView, { FigureFaces } from './BeamDirectionView'
 
 type Props = {
   onClose: () => void
@@ -23,9 +27,10 @@ function valueText(value: unknown) {
   return String(value)
 }
 
-function inheritedText(value: unknown, inherited?: boolean) {
-  const text = valueText(value)
-  return inherited && text !== '-' ? `${text} (inherited)` : text
+function numberText(number: RtPlanNumber | undefined, signed = false) {
+  const value = number?.value
+  const text = number?.unreadable ? 'Unreadable' : valueText(signed && typeof value === 'number' ? signedAngle(value) : value)
+  return number?.inherited && text !== '-' ? `${text} (inherited)` : text
 }
 
 function beamLabel(beam: RtPlanBeam) {
@@ -36,23 +41,6 @@ function beamLabel(beam: RtPlanBeam) {
 function controlPointLabel(controlPoint: RtPlanControlPoint) {
   const index = controlPoint.nominal_index ?? controlPoint.control_point_index
   return `Control Point ${index}`
-}
-
-function isMlcType(deviceType: string) {
-  return /^MLC[XY]/.test(deviceType.toUpperCase())
-}
-
-function mlcAxis(deviceType: string) {
-  const normalized = deviceType.toUpperCase()
-  if (normalized.startsWith('MLCY')) return 'Y'
-  if (normalized.startsWith('MLCX')) return 'X'
-  return undefined
-}
-
-function findDeviceDefinition(beam: RtPlanBeam, deviceType: string) {
-  const normalized = deviceType.toUpperCase()
-  return beam.devices.find((device) => device.device_type.toUpperCase() === normalized)
-    ?? beam.devices.find((device) => normalized.startsWith(device.device_type.toUpperCase()))
 }
 
 function pointsToSvg(value: number, extent: number, size: number) {
@@ -90,7 +78,12 @@ function BevCanvas({ beam, controlPoint, extent, view, onViewChange }: BevCanvas
   const dragStartRef = useRef<{ x: number; y: number }>()
   const { zoom, pan } = view
   const changeZoom = (factor: number) => onViewChange((value) => ({ ...value, zoom: zoomBy(value.zoom, factor) }))
-  const mlcDevices = controlPoint.devices.filter((device) => isMlcType(device.device_type))
+  const mlcDevices = controlPoint.devices.filter((device) => mlcAxis(device.device_type))
+  // Without a collimator angle the field is drawn unrotated, and the patient is not shown with it.
+  const collimatorValue = controlPoint.collimator_angle.value
+  const collimatorAngle = collimatorValue ?? 0
+  const patientToView = typeof collimatorValue === 'number' ? patientToBev(beam, controlPoint) : undefined
+  const labels = patientToView && orientationLabels(patientToView)
   const jawX = jawPositions(controlPoint, 'X')
   const jawY = jawPositions(controlPoint, 'Y')
   // Long enough to leave the view at any collimator angle: an end inside it would look like an edge.
@@ -100,13 +93,13 @@ function BevCanvas({ beam, controlPoint, extent, view, onViewChange }: BevCanvas
     leafPairBoundaries(findDeviceDefinition(beam, device.device_type), device)
   ))
   const notices = [
+    ...(typeof collimatorValue === 'number' ? [] : ['Collimator angle: missing or unreadable, field drawn unrotated']),
     ...(jawX ? [] : ['X jaw: not drawn (no valid positions in the plan)']),
     ...(jawY ? [] : ['Y jaw: not drawn (no valid positions in the plan)']),
     ...mlcDevices.flatMap((device, index) => (
       mlcLeaves[index] ? [] : [`${device.device_type}: not drawn (leaf boundaries are missing or do not match the positions)`]
     )),
   ]
-  const collimatorAngle = controlPoint.collimator_angle ?? 0
   const svgRotationAngle = -collimatorAngle
   const viewBoxSize = size / zoom
   const viewBoxX = (size - viewBoxSize) / 2 - pan.x
@@ -270,11 +263,30 @@ function BevCanvas({ beam, controlPoint, extent, view, onViewChange }: BevCanvas
           +/- {extent} mm
         </text>
       </svg>
-      {notices.length > 0 ? (
-        <ul className="pointer-events-none absolute bottom-3 left-3 rounded bg-slate-900/85 px-2 py-1 text-xs text-amber-200">
-          {notices.map((notice) => <li key={notice}>{notice}</li>)}
-        </ul>
+      {labels ? (
+        <div className="pointer-events-none text-sm font-semibold text-white" data-testid="bev-orientation">
+          {([
+            ['top', labels.top, 'left-1/2 top-2 -translate-x-1/2'],
+            ['bottom', labels.bottom, 'bottom-2 left-1/2 -translate-x-1/2'],
+            ['left', labels.left, 'left-2 top-1/2 -translate-y-1/2'],
+            ['right', labels.right, 'right-2 top-1/2 -translate-y-1/2'],
+          ]).map(([edge, label, position]) => (
+            <span key={edge} data-edge={edge} className={`absolute rounded bg-slate-900/85 px-1.5 ${position}`}>{label}</span>
+          ))}
+        </div>
       ) : null}
+      <div className="pointer-events-none absolute bottom-3 left-3 flex max-w-[45%] flex-col items-start gap-2">
+        {notices.length > 0 ? (
+          <ul className="rounded bg-slate-900/85 px-2 py-1 text-xs text-amber-200">
+            {notices.map((notice) => <li key={notice}>{notice}</li>)}
+          </ul>
+        ) : null}
+        {patientToView ? (
+          <svg className="h-24 w-24 rounded bg-slate-900/85" viewBox="-60 -60 120 120" role="group" aria-label="Patient seen from the source">
+            <FigureFaces faces={visibleFaces(MANNEQUIN, patientToView)} unit={100} />
+          </svg>
+        ) : null}
+      </div>
     </div>
   )
 }
@@ -316,6 +328,7 @@ export default function BevViewer({ onClose }: Props) {
   const selectedBeam = info?.beams[beamIndex]
   const extent = useMemo(() => planExtent(info?.beams ?? []), [info])
   const selectedControlPoint = selectedBeam?.control_points[controlPointIndex]
+  const arc = useMemo(() => (selectedBeam ? arcText(selectedBeam) : undefined), [selectedBeam])
   const deviceSummary = useMemo(
     () => selectedControlPoint?.devices.map((device) => (
       `${device.device_type}: ${device.positions.length}${device.inherited ? ' inherited' : ''}`
@@ -395,6 +408,13 @@ export default function BevViewer({ onClose }: Props) {
                 </select>
               </label>
 
+              {selectedBeam && selectedControlPoint ? (
+                <section>
+                  <div className="mb-2 font-semibold">Beam Direction</div>
+                  <BeamDirectionView beam={selectedBeam} controlPoint={selectedControlPoint} />
+                </section>
+              ) : null}
+
               <section>
                 <div className="mb-2 font-semibold">Geometry</div>
                 <dl className="grid grid-cols-[130px_1fr] gap-x-3 gap-y-2">
@@ -404,27 +424,28 @@ export default function BevViewer({ onClose }: Props) {
                   <dd>{valueText(selectedBeam?.beam_number)}</dd>
                   <dt className="text-slate-500">Beam Name</dt>
                   <dd>{valueText(selectedBeam?.beam_name)}</dd>
+                  <dt className="text-slate-500">Patient Position</dt>
+                  <dd>{valueText(selectedBeam?.patient_position)}</dd>
                   <dt className="text-slate-500">Gantry</dt>
-                  <dd>
-                    {inheritedText(
-                      selectedControlPoint?.gantry_angle,
-                      selectedControlPoint?.gantry_angle_inherited,
-                    )}
-                  </dd>
+                  <dd>{numberText(selectedControlPoint?.gantry_angle)}</dd>
+                  {arc ? (
+                    <>
+                      <dt className="text-slate-500">Arc</dt>
+                      <dd>{arc}</dd>
+                    </>
+                  ) : null}
                   <dt className="text-slate-500">Collimator</dt>
-                  <dd>
-                    {inheritedText(
-                      selectedControlPoint?.collimator_angle,
-                      selectedControlPoint?.collimator_angle_inherited,
-                    )}
-                  </dd>
-                  <dt className="text-slate-500">Couch</dt>
-                  <dd>
-                    {inheritedText(
-                      selectedControlPoint?.couch_angle,
-                      selectedControlPoint?.couch_angle_inherited,
-                    )}
-                  </dd>
+                  <dd>{numberText(selectedControlPoint?.collimator_angle)}</dd>
+                  <dt className="text-slate-500">{selectedBeam?.has_gimbal ? 'Ring' : 'Couch'}</dt>
+                  <dd>{numberText(selectedControlPoint?.couch_angle)}</dd>
+                  {selectedBeam?.has_gimbal ? (
+                    <>
+                      <dt className="text-slate-500">Gimbal Pan</dt>
+                      <dd>{numberText(selectedControlPoint?.gimbal_pan_angle, true)}</dd>
+                      <dt className="text-slate-500">Gimbal Tilt</dt>
+                      <dd>{numberText(selectedControlPoint?.gimbal_tilt_angle, true)}</dd>
+                    </>
+                  ) : null}
                   <dt className="text-slate-500">Devices</dt>
                   <dd>{valueText(deviceSummary)}</dd>
                 </dl>
