@@ -137,7 +137,7 @@ function gantryTurns(beam: RtPlanBeam): { turns: number[]; directions: string[] 
     const difference = (((angles[index]! - angles[index - 1]!) % 360) + 360) % 360
     const same = difference < 1e-6 || difference > 360 - 1e-6
     const clockwise = same ? 360 : difference
-    const direction = beam.control_points[index - 1].gantry_rotation_direction
+    const direction = beam.control_points[index - 1].gantry_rotation_direction.value
     if (direction === 'CW') turns.push(clockwise)
     else if (direction === 'CC') turns.push(same ? -360 : clockwise - 360)
     else if (same) turns.push(0)
@@ -272,7 +272,7 @@ export function roomScene(beam: RtPlanBeam, controlPoint: RtPlanControlPoint): R
   ]
 
   const collimatorAngle = controlPoint.collimator_angle.value
-  const distance = beam.source_axis_distance
+  const distance = beam.source_axis_distance.value
   const bounds = fieldBounds(beam, controlPoint)
   let field: RoomScene['field']
   if (bounds && typeof collimatorAngle === 'number' && distance && distance > 0) {

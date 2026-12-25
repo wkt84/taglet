@@ -12,6 +12,12 @@ function controlPoint(index: number, halfWidth: number): RtPlanControlPoint {
     gantry_angle: angle(0), collimator_angle: angle(0), couch_angle: angle(0),
     table_top_eccentric_angle: angle(), table_top_pitch_angle: angle(), table_top_roll_angle: angle(),
     gantry_pitch_angle: angle(), gimbal_pan_angle: angle(), gimbal_tilt_angle: angle(),
+    gantry_rotation_direction: { inherited: false, unreadable: false },
+    collimator_rotation_direction: { inherited: false, unreadable: false },
+    couch_rotation_direction: { inherited: false, unreadable: false },
+    cumulative_meterset_weight: angle(), nominal_beam_energy: angle(), dose_rate_set: angle(),
+    isocenter_position: { inherited: false, unreadable: false }, source_to_surface_distance: angle(),
+    table_top_vertical_position: angle(), table_top_longitudinal_position: angle(), table_top_lateral_position: angle(),
     devices: [
       { device_type: 'X', positions: [-halfWidth, halfWidth], inherited: false },
       { device_type: 'Y', positions: [-50, 50], inherited: false },
@@ -19,10 +25,16 @@ function controlPoint(index: number, halfWidth: number): RtPlanControlPoint {
   }
 }
 
+const BEAM: RtPlanBeam = {
+  beam_index: 0, beam_number: 1, has_gimbal: false, devices: [], control_points: [], metersets: [],
+  source_axis_distance: angle(), final_cumulative_meterset_weight: angle(), number_of_control_points: angle(),
+  number_of_wedges: angle(), number_of_compensators: angle(), number_of_boli: angle(), number_of_blocks: angle(),
+}
+
 const info: RtPlanBevInfo = {
   supported: true, modality: 'RTPLAN', beams: [
-    { beam_index: 0, beam_number: 1, has_gimbal: false, devices: [], control_points: [controlPoint(0, 100), controlPoint(1, 220)] },
-    { beam_index: 1, beam_number: 2, has_gimbal: false, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [-300, 300] }],
+    { ...BEAM, control_points: [controlPoint(0, 100), controlPoint(1, 220)] },
+    { ...BEAM, beam_index: 1, beam_number: 2, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [-300, 300] }],
       control_points: [controlPoint(0, 80), controlPoint(1, 150)] },
   ],
 }
@@ -120,9 +132,9 @@ test('jaws and leaves that the plan does not give are reported, not guessed', as
   const point = (devices: RtPlanControlPoint['devices']): RtPlanControlPoint => ({ ...controlPoint(0, 0), devices })
   await openBev(page, {
     supported: true, modality: 'RTPLAN', beams: [
-      { beam_index: 0, beam_number: 1, has_gimbal: false, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [-10, 0, 10] }],
+      { ...BEAM, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [-10, 0, 10] }],
         control_points: [point([yJaw, mlc]), { ...point([yJaw, mlc]), collimator_angle: angle(45) }] },
-      { beam_index: 1, beam_number: 2, has_gimbal: false, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [] }],
+      { ...BEAM, beam_index: 1, beam_number: 2, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [] }],
         control_points: [point([mlc])] },
     ],
   })
@@ -155,15 +167,15 @@ test('jaws and leaves that the plan does not give are reported, not guessed', as
   await expect(leaves).toHaveCount(0)
 })
 
-const HEAD_FIRST: Partial<RtPlanBeam> = { patient_position: 'HFS', source_axis_distance: 1000 }
+const HEAD_FIRST: RtPlanBeam = { ...BEAM, patient_position: 'HFS', source_axis_distance: angle(1000) }
 
 test('the direction of the beam follows the control point', async ({ page }) => {
   const point = (index: number, gantry: number, direction: string): RtPlanControlPoint => ({
-    ...controlPoint(index, 100), gantry_angle: angle(gantry), gantry_rotation_direction: direction,
+    ...controlPoint(index, 100), gantry_angle: angle(gantry), gantry_rotation_direction: { value: direction, inherited: false, unreadable: false },
   })
   await openBev(page, {
     supported: true, modality: 'RTPLAN', beams: [{
-      ...HEAD_FIRST, beam_index: 0, beam_number: 1, has_gimbal: false, devices: [],
+      ...HEAD_FIRST,
       control_points: [point(0, 270, 'CW'), point(1, 90, 'NONE')],
     }],
   })
@@ -194,7 +206,7 @@ test('the direction of the beam follows the control point', async ({ page }) => 
 test('OXRAY beams show the ring and the gimbal', async ({ page }) => {
   await openBev(page, {
     supported: true, modality: 'RTPLAN', beams: [{
-      ...HEAD_FIRST, beam_index: 0, beam_number: 1, has_gimbal: true, devices: [],
+      ...HEAD_FIRST, has_gimbal: true,
       control_points: [{ ...controlPoint(0, 100), couch_angle: angle(20), gimbal_pan_angle: angle(2.5), gimbal_tilt_angle: angle(357.5) }],
     }],
   })
@@ -202,17 +214,17 @@ test('OXRAY beams show the ring and the gimbal', async ({ page }) => {
   await expect(figure.locator('[data-part="ring"]').first()).toBeVisible()
   await expect(figure.locator('[data-part="stand"]')).toHaveCount(0)
   const value = (name: string) => page.locator('dt', { hasText: new RegExp(`^${name}$`) }).locator('xpath=following-sibling::dd[1]')
-  await expect(value('Ring')).toHaveText('20')
+  await expect(value('Ring')).toHaveText('20°')
   await expect(value('Couch')).toHaveCount(0)
-  await expect(value('Gimbal Pan')).toHaveText('2.5')
-  await expect(value('Gimbal Tilt')).toHaveText('-2.5')
+  await expect(value('Gimbal Pan')).toHaveText('2.5°')
+  await expect(value('Gimbal Tilt')).toHaveText('-2.5°')
 })
 
 test('what the plan does not say about the direction is reported, not assumed', async ({ page }) => {
   const unreadable: RtPlanNumber = { inherited: false, unreadable: true }
   await openBev(page, {
     supported: true, modality: 'RTPLAN', beams: [{
-      beam_index: 0, beam_number: 1, has_gimbal: false, devices: [],
+      ...BEAM,
       control_points: [controlPoint(0, 100), { ...controlPoint(1, 100), gantry_angle: unreadable, collimator_angle: angle() }],
     }],
   })
@@ -225,4 +237,50 @@ test('what the plan does not say about the direction is reported, not assumed', 
   await expect(figure).toHaveCount(0)
   await expect(page.getByTestId('beam-direction-problems')).toContainText('Gantry Angle cannot be read')
   await expect(page.getByText('field drawn unrotated', { exact: false })).toBeVisible()
+})
+
+test('weights that contradict each other are reported', async ({ page }) => {
+  const point = (index: number, weight: number) => ({ ...controlPoint(index, 100), cumulative_meterset_weight: angle(weight) })
+  await openBev(page, {
+    supported: true, modality: 'RTPLAN', beams: [{
+      ...HEAD_FIRST, dosimeter_unit: 'MU', final_cumulative_meterset_weight: angle(2),
+      metersets: [{ fraction_group_number: 1, beam_meterset: angle(200), beam_dose: angle() }],
+      control_points: [point(0, 1.5), point(1, 1)],
+    }],
+  })
+  const value = (name: string) => page.locator('dt', { hasText: new RegExp(`^${name}$`) }).locator('xpath=following-sibling::dd[1]')
+  await expect(value('Cumulative Percent')).toHaveText('75% (calculated)')
+  await expect(value('Meterset to Next')).toHaveText('Inconsistent weights')
+})
+
+test('parameters of the beam and control point are shown, with calculated metersets marked', async ({ page }) => {
+  const point = (index: number, weight: number, inherited: boolean): RtPlanControlPoint => ({
+    ...controlPoint(index, 100), cumulative_meterset_weight: angle(weight), nominal_beam_energy: angle(6, inherited),
+    isocenter_position: { value: [1.5, -2, 3], inherited, unreadable: false },
+  })
+  await openBev(page, {
+    supported: true, modality: 'RTPLAN', beams: [{
+      ...HEAD_FIRST, radiation_type: 'PHOTON', dosimeter_unit: 'MU', final_cumulative_meterset_weight: angle(1),
+      metersets: [{ fraction_group_number: 1, beam_meterset: angle(200), beam_dose: angle(1.8) }],
+      control_points: [point(0, 0, false), point(1, 0.25, true), point(2, 1, true)],
+    }],
+  })
+  const value = (section: string, name: string) => page.getByRole('region', { name: section })
+    .locator('dt', { hasText: new RegExp(`^${name}$`) }).locator('xpath=following-sibling::dd[1]')
+  await page.locator('select').nth(1).selectOption('1')
+  await expect(value('Control Point Parameters', 'Energy')).toHaveText('6 MV (inherited)')
+  await expect(value('Control Point Parameters', 'Cumulative Weight')).toHaveText('0.25')
+  await expect(value('Control Point Parameters', 'Cumulative Percent')).toHaveText('25% (calculated)')
+  await expect(value('Control Point Parameters', 'Cumulative Meterset')).toHaveText('50 MU (calculated)')
+  await expect(value('Control Point Parameters', 'Meterset to Next')).toHaveText('150 MU (calculated)')
+  await expect(value('Beam Parameters', 'Beam Meterset')).toHaveText('200 MU')
+  await expect(value('Control Point Parameters', 'Isocenter')).toBeHidden()
+  await page.getByRole('region', { name: 'Control Point Parameters' }).getByText('More', { exact: true }).click()
+  await expect(value('Control Point Parameters', 'Isocenter')).toBeVisible()
+  await expect(value('Control Point Parameters', 'Isocenter')).toHaveText('1.5, -2, 3 mm (inherited)')
+  await expect(value('Control Point Parameters', 'Jaw X')).toHaveText('-100, 100 mm')
+  // The list stays open when the control point changes.
+  await page.locator('select').nth(1).selectOption('2')
+  await expect(value('Control Point Parameters', 'Isocenter')).toBeVisible()
+  await expect(value('Control Point Parameters', 'Meterset to Next')).toHaveText('-')
 })

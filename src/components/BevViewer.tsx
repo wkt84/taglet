@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { arcText, orientationLabels, patientToBev, signedAngle } from '../data/beamDirection'
+import { arcText, orientationLabels, patientToBev } from '../data/beamDirection'
 import { findDeviceDefinition, jawPositions, leafPairBoundaries, mlcAxis, planExtent } from '../data/bevGeometry'
+import { beamParameters, controlPointParameters } from '../data/beamParameters'
 import { MANNEQUIN, visibleFaces } from '../data/scene3d'
 import type {
   RtPlanBeam,
   RtPlanBevInfo,
   RtPlanControlPoint,
-  RtPlanNumber,
 } from '../types/dicom'
+import BeamParameters from './BeamParameters'
 import BeamDirectionView, { FigureFaces } from './BeamDirectionView'
 
 type Props = {
@@ -21,17 +22,6 @@ type BevView = {
 }
 
 const FIT_VIEW: BevView = { zoom: 1, pan: { x: 0, y: 0 } }
-
-function valueText(value: unknown) {
-  if (value === undefined || value === null || value === '') return '-'
-  return String(value)
-}
-
-function numberText(number: RtPlanNumber | undefined, signed = false) {
-  const value = number?.value
-  const text = number?.unreadable ? 'Unreadable' : valueText(signed && typeof value === 'number' ? signedAngle(value) : value)
-  return number?.inherited && text !== '-' ? `${text} (inherited)` : text
-}
 
 function beamLabel(beam: RtPlanBeam) {
   const number = beam.beam_number ?? beam.beam_index + 1
@@ -329,12 +319,6 @@ export default function BevViewer({ onClose }: Props) {
   const extent = useMemo(() => planExtent(info?.beams ?? []), [info])
   const selectedControlPoint = selectedBeam?.control_points[controlPointIndex]
   const arc = useMemo(() => (selectedBeam ? arcText(selectedBeam) : undefined), [selectedBeam])
-  const deviceSummary = useMemo(
-    () => selectedControlPoint?.devices.map((device) => (
-      `${device.device_type}: ${device.positions.length}${device.inherited ? ' inherited' : ''}`
-    )).join(', '),
-    [selectedControlPoint],
-  )
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
@@ -415,41 +399,12 @@ export default function BevViewer({ onClose }: Props) {
                 </section>
               ) : null}
 
-              <section>
-                <div className="mb-2 font-semibold">Geometry</div>
-                <dl className="grid grid-cols-[130px_1fr] gap-x-3 gap-y-2">
-                  <dt className="text-slate-500">Modality</dt>
-                  <dd>{valueText(info?.modality)}</dd>
-                  <dt className="text-slate-500">Beam Number</dt>
-                  <dd>{valueText(selectedBeam?.beam_number)}</dd>
-                  <dt className="text-slate-500">Beam Name</dt>
-                  <dd>{valueText(selectedBeam?.beam_name)}</dd>
-                  <dt className="text-slate-500">Patient Position</dt>
-                  <dd>{valueText(selectedBeam?.patient_position)}</dd>
-                  <dt className="text-slate-500">Gantry</dt>
-                  <dd>{numberText(selectedControlPoint?.gantry_angle)}</dd>
-                  {arc ? (
-                    <>
-                      <dt className="text-slate-500">Arc</dt>
-                      <dd>{arc}</dd>
-                    </>
-                  ) : null}
-                  <dt className="text-slate-500">Collimator</dt>
-                  <dd>{numberText(selectedControlPoint?.collimator_angle)}</dd>
-                  <dt className="text-slate-500">{selectedBeam?.has_gimbal ? 'Ring' : 'Couch'}</dt>
-                  <dd>{numberText(selectedControlPoint?.couch_angle)}</dd>
-                  {selectedBeam?.has_gimbal ? (
-                    <>
-                      <dt className="text-slate-500">Gimbal Pan</dt>
-                      <dd>{numberText(selectedControlPoint?.gimbal_pan_angle, true)}</dd>
-                      <dt className="text-slate-500">Gimbal Tilt</dt>
-                      <dd>{numberText(selectedControlPoint?.gimbal_tilt_angle, true)}</dd>
-                    </>
-                  ) : null}
-                  <dt className="text-slate-500">Devices</dt>
-                  <dd>{valueText(deviceSummary)}</dd>
-                </dl>
-              </section>
+              {selectedBeam && selectedControlPoint ? (
+                <>
+                  <BeamParameters title="Control Point Parameters" {...controlPointParameters(selectedBeam, controlPointIndex)} />
+                  <BeamParameters title="Beam Parameters" {...beamParameters(selectedBeam, arc)} />
+                </>
+              ) : null}
             </div>
           </aside>
         </div>

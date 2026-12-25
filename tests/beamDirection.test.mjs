@@ -12,7 +12,7 @@ function controlPoint({ gantry = 0, couch = 0, collimator = 0, direction = null,
   return {
     control_point_index: 0,
     gantry_angle: angle(gantry), couch_angle: angle(couch), collimator_angle: angle(collimator),
-    gantry_rotation_direction: direction,
+    gantry_rotation_direction: angle(direction),
     table_top_eccentric_angle: angle(null), table_top_pitch_angle: angle(null), table_top_roll_angle: angle(null),
     gantry_pitch_angle: angle(null), gimbal_pan_angle: angle(null), gimbal_tilt_angle: angle(null),
     devices: [{ device_type: 'X', positions: [-100, 100] }, { device_type: 'Y', positions: [-50, 50] }],
@@ -20,7 +20,7 @@ function controlPoint({ gantry = 0, couch = 0, collimator = 0, direction = null,
   }
 }
 const beam = (points, others = {}) => ({
-  beam_index: 0, patient_position: 'HFS', source_axis_distance: 1000, has_gimbal: false, devices: [],
+  beam_index: 0, patient_position: 'HFS', source_axis_distance: angle(1000), has_gimbal: false, devices: [],
   control_points: points.map(controlPoint), ...others,
 })
 const labels = (point, others) => {
@@ -88,7 +88,7 @@ test('the beam in the room follows the gantry, and its field the collimator', ()
   near(head[2], [0.045, 0.0225, 0.55])
   near(scene({ gantry: 0, collimator: 90 }).field.far[2], [-0.05, 0.1, 0])
   assert.equal(scene({ collimator: null }).field, undefined)
-  assert.equal(scene({}, { source_axis_distance: null }).field, undefined)
+  assert.equal(scene({}, { source_axis_distance: angle(null) }).field, undefined)
 })
 
 test('the gimbal moves the beam away from the isocenter', () => {

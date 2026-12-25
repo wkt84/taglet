@@ -102,7 +102,24 @@ export type RtPlanBeam = {
   beam_name?: string | null
   /** Patient Position of the patient setup the beam refers to. */
   patient_position?: string | null
-  source_axis_distance?: number | null
+  description?: string | null
+  beam_type?: string | null
+  radiation_type?: string | null
+  treatment_delivery_type?: string | null
+  machine_name?: string | null
+  fluence_mode?: string | null
+  fluence_mode_id?: string | null
+  applicator_id?: string | null
+  dosimeter_unit?: string | null
+  source_axis_distance: RtPlanNumber
+  final_cumulative_meterset_weight: RtPlanNumber
+  number_of_control_points: RtPlanNumber
+  number_of_wedges: RtPlanNumber
+  number_of_compensators: RtPlanNumber
+  number_of_boli: RtPlanNumber
+  number_of_blocks: RtPlanNumber
+  /** What each fraction group says about the beam. */
+  metersets: RtPlanBeamMeterset[]
   /** An OXRAY beam (O-ring machine with a gimbal): the couch angle is the angle of the ring. */
   has_gimbal: boolean
   devices: RtPlanBeamLimitingDeviceDefinition[]
@@ -118,10 +135,21 @@ export type RtPlanBeamLimitingDeviceDefinition = {
 export type RtPlanControlPoint = {
   control_point_index: number
   nominal_index?: number | null
+  /** Not carried over from the control point before, like the source to surface distance. */
+  cumulative_meterset_weight: RtPlanNumber
+  nominal_beam_energy: RtPlanNumber
+  dose_rate_set: RtPlanNumber
+  isocenter_position: RtPlanValue<number[]>
+  source_to_surface_distance: RtPlanNumber
+  table_top_vertical_position: RtPlanNumber
+  table_top_longitudinal_position: RtPlanNumber
+  table_top_lateral_position: RtPlanNumber
   gantry_angle: RtPlanNumber
-  gantry_rotation_direction?: string | null
+  gantry_rotation_direction: RtPlanValue<string>
   collimator_angle: RtPlanNumber
+  collimator_rotation_direction: RtPlanValue<string>
   couch_angle: RtPlanNumber
+  couch_rotation_direction: RtPlanValue<string>
   table_top_eccentric_angle: RtPlanNumber
   table_top_pitch_angle: RtPlanNumber
   table_top_roll_angle: RtPlanNumber
@@ -131,14 +159,22 @@ export type RtPlanControlPoint = {
   devices: RtPlanBeamLimitingDevicePosition[]
 }
 
-/** The number in effect at a control point. */
-export type RtPlanNumber = {
-  value?: number | null
+export type RtPlanBeamMeterset = {
+  fraction_group_number?: number | null
+  beam_meterset: RtPlanNumber
+  beam_dose: RtPlanNumber
+}
+
+/** The value in effect at a control point. */
+export type RtPlanValue<T> = {
+  value?: T | null
   /** The value comes from an earlier control point. */
   inherited: boolean
-  /** The plan has a value that is not a single number. */
+  /** The plan has a value that is not the number (or numbers) it should be. */
   unreadable: boolean
 }
+
+export type RtPlanNumber = RtPlanValue<number>
 
 export type RtPlanBeamLimitingDevicePosition = {
   device_type: string

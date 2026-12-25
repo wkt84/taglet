@@ -163,6 +163,8 @@ RT Plan の Beam's Eye View を表示します。
 - collimator angle
 - 照射方向（治療室の図、arc の範囲と回転方向、BEV での患者の向き）
 - OXRAY の Ring の角度とジンバルの Pan / Tilt（RayStation の private tag）
+- ビームとコントロールポイントのパラメータ（エネルギー、Beam Meterset、Cumulative Meterset Weight、SAD / SSD、アイソセンターなど）
+- 累積の割合と meterset、次のコントロールポイントまでの meterset（`(calculated)` は計算した値）
 
 倍率、zoom、表示位置は、同じ RT Plan の beam 間で共通です。RT Plan に位置がない Jaw や、leaf の境界がない MLC は描かず、その旨を表示します。
 

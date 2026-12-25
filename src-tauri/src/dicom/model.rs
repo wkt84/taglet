@@ -123,7 +123,24 @@ pub struct RtPlanBeam {
     pub beam_name: Option<String>,
     /// Patient Position of the patient setup the beam refers to.
     pub patient_position: Option<String>,
-    pub source_axis_distance: Option<f64>,
+    pub description: Option<String>,
+    pub beam_type: Option<String>,
+    pub radiation_type: Option<String>,
+    pub treatment_delivery_type: Option<String>,
+    pub machine_name: Option<String>,
+    pub fluence_mode: Option<String>,
+    pub fluence_mode_id: Option<String>,
+    pub applicator_id: Option<String>,
+    pub dosimeter_unit: Option<String>,
+    pub source_axis_distance: RtPlanNumber,
+    pub final_cumulative_meterset_weight: RtPlanNumber,
+    pub number_of_control_points: RtPlanNumber,
+    pub number_of_wedges: RtPlanNumber,
+    pub number_of_compensators: RtPlanNumber,
+    pub number_of_boli: RtPlanNumber,
+    pub number_of_blocks: RtPlanNumber,
+    /// What each fraction group says about the beam.
+    pub metersets: Vec<RtPlanBeamMeterset>,
     /// The beam has the gimbal attributes of OXRAY (an O-ring machine), whose ring angle is
     /// stored as the Patient Support Angle.
     pub has_gimbal: bool,
@@ -142,10 +159,21 @@ pub struct RtPlanBeamLimitingDeviceDefinition {
 pub struct RtPlanControlPoint {
     pub control_point_index: usize,
     pub nominal_index: Option<i32>,
+    /// Not carried over from the control point before, like the source to surface distance.
+    pub cumulative_meterset_weight: RtPlanNumber,
+    pub nominal_beam_energy: RtPlanNumber,
+    pub dose_rate_set: RtPlanNumber,
+    pub isocenter_position: RtPlanValue<[f64; 3]>,
+    pub source_to_surface_distance: RtPlanNumber,
+    pub table_top_vertical_position: RtPlanNumber,
+    pub table_top_longitudinal_position: RtPlanNumber,
+    pub table_top_lateral_position: RtPlanNumber,
     pub gantry_angle: RtPlanNumber,
-    pub gantry_rotation_direction: Option<String>,
+    pub gantry_rotation_direction: RtPlanValue<String>,
     pub collimator_angle: RtPlanNumber,
+    pub collimator_rotation_direction: RtPlanValue<String>,
     pub couch_angle: RtPlanNumber,
+    pub couch_rotation_direction: RtPlanValue<String>,
     pub table_top_eccentric_angle: RtPlanNumber,
     pub table_top_pitch_angle: RtPlanNumber,
     pub table_top_roll_angle: RtPlanNumber,
@@ -155,17 +183,26 @@ pub struct RtPlanControlPoint {
     pub devices: Vec<RtPlanBeamLimitingDevicePosition>,
 }
 
-/// The number in effect at a control point. Control points after the first one only contain
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct RtPlanBeamMeterset {
+    pub fraction_group_number: Option<i32>,
+    pub beam_meterset: RtPlanNumber,
+    pub beam_dose: RtPlanNumber,
+}
+
+/// The value in effect at a control point. Control points after the first one only contain
 /// the values that change, so the others come from the control points before.
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
-pub struct RtPlanNumber {
-    pub value: Option<f64>,
+pub struct RtPlanValue<T> {
+    pub value: Option<T>,
     /// The value comes from an earlier control point.
     pub inherited: bool,
-    /// The plan has a value that is not a single number. It is not replaced by the value of an
+    /// The plan has a value that is not the number (or numbers) it should be. It is not replaced by the value of an
     /// earlier control point, which would not be the one that is meant.
     pub unreadable: bool,
 }
+
+pub type RtPlanNumber = RtPlanValue<f64>;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct RtPlanBeamLimitingDevicePosition {
