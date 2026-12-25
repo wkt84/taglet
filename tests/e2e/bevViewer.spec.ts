@@ -1,11 +1,17 @@
 import { expect, test, type Page } from '@playwright/test'
 import { openMockFiles } from './tauriMock'
-import type { RtPlanBevInfo, RtPlanControlPoint } from '../../src/types/dicom'
+import type { RtPlanBeam, RtPlanBevInfo, RtPlanControlPoint, RtPlanNumber } from '../../src/types/dicom'
+
+function angle(value?: number, inherited = false): RtPlanNumber {
+  return { value, inherited, unreadable: false }
+}
 
 function controlPoint(index: number, halfWidth: number): RtPlanControlPoint {
   return {
-    control_point_index: index, gantry_angle_inherited: false,
-    collimator_angle_inherited: false, couch_angle_inherited: false,
+    control_point_index: index,
+    gantry_angle: angle(0), collimator_angle: angle(0), couch_angle: angle(0),
+    table_top_eccentric_angle: angle(), table_top_pitch_angle: angle(), table_top_roll_angle: angle(),
+    gantry_pitch_angle: angle(), gimbal_pan_angle: angle(), gimbal_tilt_angle: angle(),
     devices: [
       { device_type: 'X', positions: [-halfWidth, halfWidth], inherited: false },
       { device_type: 'Y', positions: [-50, 50], inherited: false },
@@ -15,8 +21,8 @@ function controlPoint(index: number, halfWidth: number): RtPlanControlPoint {
 
 const info: RtPlanBevInfo = {
   supported: true, modality: 'RTPLAN', beams: [
-    { beam_index: 0, beam_number: 1, devices: [], control_points: [controlPoint(0, 100), controlPoint(1, 220)] },
-    { beam_index: 1, beam_number: 2, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [-300, 300] }],
+    { beam_index: 0, beam_number: 1, has_gimbal: false, devices: [], control_points: [controlPoint(0, 100), controlPoint(1, 220)] },
+    { beam_index: 1, beam_number: 2, has_gimbal: false, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [-300, 300] }],
       control_points: [controlPoint(0, 80), controlPoint(1, 150)] },
   ],
 }
@@ -114,9 +120,9 @@ test('jaws and leaves that the plan does not give are reported, not guessed', as
   const point = (devices: RtPlanControlPoint['devices']): RtPlanControlPoint => ({ ...controlPoint(0, 0), devices })
   await openBev(page, {
     supported: true, modality: 'RTPLAN', beams: [
-      { beam_index: 0, beam_number: 1, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [-10, 0, 10] }],
+      { beam_index: 0, beam_number: 1, has_gimbal: false, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [-10, 0, 10] }],
         control_points: [point([yJaw, mlc])] },
-      { beam_index: 1, beam_number: 2, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [] }],
+      { beam_index: 1, beam_number: 2, has_gimbal: false, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [] }],
         control_points: [point([mlc])] },
     ],
   })
@@ -134,4 +140,76 @@ test('jaws and leaves that the plan does not give are reported, not guessed', as
   await expect(svg.locator('line[data-jaw]')).toHaveCount(0)
   await expect(svg.locator('rect[fill="#38bdf82a"]')).toHaveCount(0)
   await expect(leaves).toHaveCount(0)
+})
+
+const HEAD_FIRST: Partial<RtPlanBeam> = { patient_position: 'HFS', source_axis_distance: 1000 }
+
+test('the direction of the beam follows the control point', async ({ page }) => {
+  const point = (index: number, gantry: number, direction: string): RtPlanControlPoint => ({
+    ...controlPoint(index, 100), gantry_angle: angle(gantry), gantry_rotation_direction: direction,
+  })
+  await openBev(page, {
+    supported: true, modality: 'RTPLAN', beams: [{
+      ...HEAD_FIRST, beam_index: 0, beam_number: 1, has_gimbal: false, devices: [],
+      control_points: [point(0, 270, 'CW'), point(1, 90, 'NONE')],
+    }],
+  })
+  const figure = page.getByRole('group', { name: 'Beam direction' })
+  const axis = figure.getByTestId('beam-axis')
+  const edge = (name: string) => page.getByTestId('bev-orientation').locator(`[data-edge="${name}"]`)
+  await expect(page.getByText('270° → 90° CW', { exact: true })).toBeVisible()
+  await expect(edge('top')).toHaveText('H')
+  await expect(edge('right')).toHaveText('A')
+  await expect(page.getByRole('group', { name: 'Patient seen from the source' })).toBeVisible()
+  await expect(figure.getByTestId('beam-field')).toHaveCount(1)
+  await expect(figure.getByTestId('beam-arc').first()).toBeVisible()
+  await page.getByRole('button', { name: 'Front', exact: true }).click()
+  // From the foot end of the couch, gantry 270 is on the left and gantry 90 on the right.
+  expect(Number(await axis.getAttribute('x1'))).toBeCloseTo(-55)
+  await page.locator('select').nth(1).selectOption('1')
+  await expect(edge('right')).toHaveText('P')
+  expect(Number(await axis.getAttribute('x1'))).toBeCloseTo(55)
+  // Dragging turns the room, and the view stays when the control point changes.
+  const box = (await figure.boundingBox())!
+  await page.mouse.move(box.x + 100, box.y + 100)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 160, box.y + 100, { steps: 3 })
+  await page.mouse.up()
+  expect(Number(await axis.getAttribute('x1'))).toBeCloseTo(55 * Math.cos(Math.PI / 6), 1)
+})
+
+test('OXRAY beams show the ring and the gimbal', async ({ page }) => {
+  await openBev(page, {
+    supported: true, modality: 'RTPLAN', beams: [{
+      ...HEAD_FIRST, beam_index: 0, beam_number: 1, has_gimbal: true, devices: [],
+      control_points: [{ ...controlPoint(0, 100), couch_angle: angle(20), gimbal_pan_angle: angle(2.5), gimbal_tilt_angle: angle(357.5) }],
+    }],
+  })
+  const figure = page.getByRole('group', { name: 'Beam direction' })
+  await expect(figure.locator('[data-part="ring"]').first()).toBeVisible()
+  await expect(figure.locator('[data-part="stand"]')).toHaveCount(0)
+  const value = (name: string) => page.locator('dt', { hasText: new RegExp(`^${name}$`) }).locator('xpath=following-sibling::dd[1]')
+  await expect(value('Ring')).toHaveText('20')
+  await expect(value('Couch')).toHaveCount(0)
+  await expect(value('Gimbal Pan')).toHaveText('2.5')
+  await expect(value('Gimbal Tilt')).toHaveText('-2.5')
+})
+
+test('what the plan does not say about the direction is reported, not assumed', async ({ page }) => {
+  const unreadable: RtPlanNumber = { inherited: false, unreadable: true }
+  await openBev(page, {
+    supported: true, modality: 'RTPLAN', beams: [{
+      beam_index: 0, beam_number: 1, has_gimbal: false, devices: [],
+      control_points: [controlPoint(0, 100), { ...controlPoint(1, 100), gantry_angle: unreadable, collimator_angle: angle() }],
+    }],
+  })
+  const figure = page.getByRole('group', { name: 'Beam direction' })
+  await expect(page.getByText('Patient Position is missing', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('bev-orientation')).toHaveCount(0)
+  await expect(figure.locator('[data-part="couch"]').first()).toBeVisible()
+  await expect(figure.locator('[data-part="patient"]')).toHaveCount(0)
+  await page.locator('select').nth(1).selectOption('1')
+  await expect(figure).toHaveCount(0)
+  await expect(page.getByTestId('beam-direction-problems')).toContainText('Gantry Angle cannot be read')
+  await expect(page.getByText('field drawn unrotated', { exact: false })).toBeVisible()
 })

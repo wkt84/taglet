@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { jawPositions, leafPairBoundaries, planExtent } from '../src/data/bevGeometry.ts'
+import { fieldBounds, jawPositions, leafPairBoundaries, planExtent } from '../src/data/bevGeometry.ts'
 
 const controlPoint = (devices) => ({ devices: Object.entries(devices).map(([device_type, positions]) => ({ device_type, positions })) })
 const beam = (controlPoints, boundaries = []) => ({
@@ -34,4 +34,28 @@ test('leaf boundaries are used only when they match the number of leaves', () =>
   assert.equal(leafPairBoundaries(definition([-10, 0, 10]), device([-1, -2, 1])), undefined)
   assert.equal(leafPairBoundaries(definition([]), device([])), undefined)
   assert.equal(leafPairBoundaries(undefined, device([-1, 1])), undefined)
+})
+
+test('the field is the opening of the jaws and all MLC layers', () => {
+  const plan = (devices, boundaries = { MLCX: [-20, -10, 0, 10, 20] }) => {
+    const point = controlPoint(devices)
+    return [{
+      control_points: [point],
+      devices: Object.entries(boundaries).map(([device_type, leaf_position_boundaries]) => ({ device_type, leaf_position_boundaries })),
+    }, point]
+  }
+  const jaws = { X: [-50, 60], Y: [-15, 40] }
+  assert.deepEqual(fieldBounds(...plan(jaws, {})), { x: [-50, 60], y: [-15, 40] })
+  assert.deepEqual(fieldBounds(...plan({ ...jaws, MLCX: [-70, -5, 0, 0, -30, 8, 0.5, 0] })), { x: [-50, 8], y: [-15, 0] })
+  // No X jaw: the leaves close the field on both sides.
+  assert.deepEqual(fieldBounds(...plan({ Y: [-50, 50], MLCX: [-5, -5, -5, -5, 5, 5, 5, 5] })), { x: [-5, 5], y: [-20, 20] })
+  assert.deepEqual(fieldBounds(...plan({ ...jaws, MLCY: [-5, -6, 7, 8] }, { MLCY: [-10, 0, 10] })), { x: [-10, 10], y: [-6, 8] })
+  const layers = { MLCX1: [-10, 0, 10], MLCX2: [-5, 5, 15] }
+  assert.deepEqual(
+    fieldBounds(...plan({ ...jaws, MLCX1: [-20, -20, 20, 20], MLCX2: [-30, -30, 10, 10] }, layers)),
+    { x: [-20, 10], y: [-5, 10] },
+  )
+  assert.equal(fieldBounds(...plan({ ...jaws, MLCX: [0, 0, 0, 0, 0, 0, 0, 0] })), undefined)
+  assert.equal(fieldBounds(...plan({ Y: [-50, 50] }, {})), undefined)
+  assert.equal(fieldBounds(...plan({ ...jaws, MLCX: [-5, -5, 5, 5] }, {})), undefined)
 })

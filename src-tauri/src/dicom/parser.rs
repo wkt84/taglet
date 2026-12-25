@@ -28,8 +28,8 @@ use super::deflate;
 use super::model::{
     DicomFileContent, DicomFrameImage, DicomFramePixels, DicomImageInfo, DicomNode, DicomTagInfo,
     RtPlanBeam, RtPlanBeamLimitingDeviceDefinition, RtPlanBeamLimitingDevicePosition,
-    RtPlanBevInfo, RtPlanControlPoint, RtStructBounds, RtStructContour, RtStructData, RtStructInfo,
-    RtStructPoint, RtStructRoi, RtStructSlice, RtStructSliceContours,
+    RtPlanBevInfo, RtPlanControlPoint, RtPlanNumber, RtStructBounds, RtStructContour, RtStructData,
+    RtStructInfo, RtStructPoint, RtStructRoi, RtStructSlice, RtStructSliceContours,
 };
 use super::private::validate_private_nodes;
 use super::replace;
@@ -52,6 +52,20 @@ const LEAF_JAW_POSITIONS: Tag = Tag(0x300A, 0x011C);
 const GANTRY_ANGLE: Tag = Tag(0x300A, 0x011E);
 const BEAM_LIMITING_DEVICE_ANGLE: Tag = Tag(0x300A, 0x0120);
 const PATIENT_SUPPORT_ANGLE: Tag = Tag(0x300A, 0x0122);
+const GANTRY_ROTATION_DIRECTION: Tag = Tag(0x300A, 0x011F);
+const TABLE_TOP_ECCENTRIC_ANGLE: Tag = Tag(0x300A, 0x0125);
+const TABLE_TOP_PITCH_ANGLE: Tag = Tag(0x300A, 0x0140);
+const TABLE_TOP_ROLL_ANGLE: Tag = Tag(0x300A, 0x0144);
+const GANTRY_PITCH_ANGLE: Tag = Tag(0x300A, 0x014A);
+const SOURCE_AXIS_DISTANCE: Tag = Tag(0x300A, 0x00B4);
+const PATIENT_SETUP_SEQUENCE: Tag = Tag(0x300A, 0x0180);
+const PATIENT_SETUP_NUMBER: Tag = Tag(0x300A, 0x0182);
+const REFERENCED_PATIENT_SETUP_NUMBER: Tag = Tag(0x300C, 0x006A);
+// Gimbal angles that RayStation writes for OXRAY (Hitachi), as private elements.
+const GIMBAL_GROUP: u16 = 0x30FF;
+const GIMBAL_CREATOR: &str = "HITACHI";
+const GIMBAL_PAN_ELEMENT: u16 = 0x00;
+const GIMBAL_TILT_ELEMENT: u16 = 0x01;
 const STRUCTURE_SET_LABEL: Tag = Tag(0x3006, 0x0002);
 const STRUCTURE_SET_ROI_SEQUENCE: Tag = Tag(0x3006, 0x0020);
 const ROI_NUMBER: Tag = Tag(0x3006, 0x0022);
@@ -738,9 +752,9 @@ pub fn rt_plan_bev_info(
         .iter()
         .enumerate()
         .map(|(beam_index, beam)| {
-            let control_points = sequence_items(beam, CONTROL_POINT_SEQUENCE)
-                .map(effective_control_points)
-                .unwrap_or_default();
+            let control_point_items =
+                sequence_items(beam, CONTROL_POINT_SEQUENCE).unwrap_or_default();
+            let control_points = effective_control_points(control_point_items);
 
             RtPlanBeam {
                 beam_index,
@@ -751,6 +765,11 @@ pub fn rt_plan_bev_info(
                     text,
                     &[format_tag(BEAM_SEQUENCE), format!("Item#{beam_index}")],
                 ),
+                patient_position: beam_patient_position(obj, beam),
+                source_axis_distance: read_number(beam, SOURCE_AXIS_DISTANCE).value(),
+                has_gimbal: control_point_items
+                    .iter()
+                    .any(|item| gimbal_block(item).is_some()),
                 devices: beam_limiting_device_definitions(beam),
                 control_points,
             }
@@ -3945,39 +3964,143 @@ fn beam_limiting_device_definitions(
         .unwrap_or_default()
 }
 
+/// A number as it is written in the file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum WrittenNumber {
+    /// No element, or an empty one.
+    Missing,
+    /// Anything but a single finite number.
+    Unreadable,
+    Value(f64),
+}
+
+impl WrittenNumber {
+    fn value(self) -> Option<f64> {
+        match self {
+            WrittenNumber::Value(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// The text of an element, also when it is private and has no VR in the file (Implicit VR),
+/// in which case dicom-rs gives its bytes.
+fn element_text(obj: &InMemDicomObject, tag: Tag) -> Option<String> {
+    let Value::Primitive(value) = obj.get(tag)?.value() else {
+        return None;
+    };
+    match value {
+        PrimitiveValue::U8(bytes) => String::from_utf8(bytes.to_vec()).ok(),
+        value => Some(value.to_str().into_owned()),
+    }
+    .map(|text| text.trim_matches(|c| c == '\0' || c == ' ').to_string())
+}
+
+fn read_number(obj: &InMemDicomObject, tag: Tag) -> WrittenNumber {
+    let Some(element) = obj.get(tag) else {
+        return WrittenNumber::Missing;
+    };
+    let Value::Primitive(value) = element.value() else {
+        return WrittenNumber::Unreadable;
+    };
+    let number = match value {
+        PrimitiveValue::Empty => return WrittenNumber::Missing,
+        PrimitiveValue::Str(_) | PrimitiveValue::Strs(_) | PrimitiveValue::U8(_) => {
+            match element_text(obj, tag) {
+                Some(text) if text.is_empty() => return WrittenNumber::Missing,
+                text => text.and_then(|text| text.parse::<f64>().ok()),
+            }
+        }
+        value => match value.to_multi_float64().as_deref() {
+            Ok([number]) => Some(*number),
+            _ => None,
+        },
+    };
+    match number {
+        Some(number) if number.is_finite() => WrittenNumber::Value(number),
+        _ => WrittenNumber::Unreadable,
+    }
+}
+
+/// The block that the private creator of the gimbal angles reserves, i.e. xx in (30FF,xx00).
+fn gimbal_block(control_point: &InMemDicomObject) -> Option<u16> {
+    (0x10..=0xFF).find(|block| {
+        element_text(control_point, Tag(GIMBAL_GROUP, *block))
+            .is_some_and(|creator| creator.eq_ignore_ascii_case(GIMBAL_CREATOR))
+    })
+}
+
+fn read_gimbal_angle(control_point: &InMemDicomObject, element: u16) -> WrittenNumber {
+    gimbal_block(control_point).map_or(WrittenNumber::Missing, |block| {
+        read_number(control_point, Tag(GIMBAL_GROUP, block << 8 | element))
+    })
+}
+
+/// Patient Position of the patient setup that the beam refers to. A beam without a reference
+/// can only mean the setup of a plan that has just one.
+fn beam_patient_position(obj: &InMemDicomObject, beam: &InMemDicomObject) -> Option<String> {
+    let setups = sequence_items(obj, PATIENT_SETUP_SEQUENCE)?;
+    let setup = if element_text(beam, REFERENCED_PATIENT_SETUP_NUMBER)
+        .is_some_and(|number| !number.is_empty())
+    {
+        let number = get_i32(beam, REFERENCED_PATIENT_SETUP_NUMBER)?;
+        setups
+            .iter()
+            .find(|setup| get_i32(setup, PATIENT_SETUP_NUMBER) == Some(number))?
+    } else {
+        match setups {
+            [setup] => setup,
+            _ => return None,
+        }
+    };
+    element_text(setup, tags::PATIENT_POSITION)
+        .map(|position| position.to_uppercase())
+        .filter(|position| !position.is_empty())
+}
+
+/// Keeps the number in effect while going through the control points.
+#[derive(Default)]
+struct CarriedNumber(RtPlanNumber);
+
+impl CarriedNumber {
+    fn next(&mut self, written: WrittenNumber) -> RtPlanNumber {
+        match written {
+            WrittenNumber::Missing => {
+                self.0.inherited = self.0.value.is_some() || self.0.unreadable
+            }
+            written => {
+                self.0 = RtPlanNumber {
+                    value: written.value(),
+                    inherited: false,
+                    unreadable: written == WrittenNumber::Unreadable,
+                }
+            }
+        }
+        self.0.clone()
+    }
+}
+
 fn effective_control_points(items: &[InMemDicomObject]) -> Vec<RtPlanControlPoint> {
-    let mut gantry_angle = None;
-    let mut collimator_angle = None;
-    let mut couch_angle = None;
+    let mut gantry_angle = CarriedNumber::default();
+    let mut gantry_rotation_direction = None;
+    let mut collimator_angle = CarriedNumber::default();
+    let mut couch_angle = CarriedNumber::default();
+    let mut table_top_eccentric_angle = CarriedNumber::default();
+    let mut table_top_pitch_angle = CarriedNumber::default();
+    let mut table_top_roll_angle = CarriedNumber::default();
+    let mut gantry_pitch_angle = CarriedNumber::default();
+    let mut gimbal_pan_angle = CarriedNumber::default();
+    let mut gimbal_tilt_angle = CarriedNumber::default();
     let mut devices = HashMap::<String, Vec<f64>>::new();
 
     items
         .iter()
         .enumerate()
         .map(|(control_point_index, control_point)| {
-            let raw_gantry_angle = get_f64_values(control_point, GANTRY_ANGLE)
-                .into_iter()
-                .next();
-            let raw_collimator_angle = get_f64_values(control_point, BEAM_LIMITING_DEVICE_ANGLE)
-                .into_iter()
-                .next();
-            let raw_couch_angle = get_f64_values(control_point, PATIENT_SUPPORT_ANGLE)
-                .into_iter()
-                .next();
-
-            let gantry_angle_inherited = raw_gantry_angle.is_none() && gantry_angle.is_some();
-            let collimator_angle_inherited =
-                raw_collimator_angle.is_none() && collimator_angle.is_some();
-            let couch_angle_inherited = raw_couch_angle.is_none() && couch_angle.is_some();
-
-            if raw_gantry_angle.is_some() {
-                gantry_angle = raw_gantry_angle;
-            }
-            if raw_collimator_angle.is_some() {
-                collimator_angle = raw_collimator_angle;
-            }
-            if raw_couch_angle.is_some() {
-                couch_angle = raw_couch_angle;
+            if let Some(direction) = element_text(control_point, GANTRY_ROTATION_DIRECTION)
+                .filter(|direction| !direction.is_empty())
+            {
+                gantry_rotation_direction = Some(direction.to_uppercase());
             }
 
             let updated_devices = beam_limiting_device_positions(control_point)
@@ -4003,12 +4126,23 @@ fn effective_control_points(items: &[InMemDicomObject]) -> Vec<RtPlanControlPoin
             RtPlanControlPoint {
                 control_point_index,
                 nominal_index: get_i32(control_point, CONTROL_POINT_INDEX),
-                gantry_angle,
-                gantry_angle_inherited,
-                collimator_angle,
-                collimator_angle_inherited,
-                couch_angle,
-                couch_angle_inherited,
+                gantry_angle: gantry_angle.next(read_number(control_point, GANTRY_ANGLE)),
+                gantry_rotation_direction: gantry_rotation_direction.clone(),
+                collimator_angle: collimator_angle
+                    .next(read_number(control_point, BEAM_LIMITING_DEVICE_ANGLE)),
+                couch_angle: couch_angle.next(read_number(control_point, PATIENT_SUPPORT_ANGLE)),
+                table_top_eccentric_angle: table_top_eccentric_angle
+                    .next(read_number(control_point, TABLE_TOP_ECCENTRIC_ANGLE)),
+                table_top_pitch_angle: table_top_pitch_angle
+                    .next(read_number(control_point, TABLE_TOP_PITCH_ANGLE)),
+                table_top_roll_angle: table_top_roll_angle
+                    .next(read_number(control_point, TABLE_TOP_ROLL_ANGLE)),
+                gantry_pitch_angle: gantry_pitch_angle
+                    .next(read_number(control_point, GANTRY_PITCH_ANGLE)),
+                gimbal_pan_angle: gimbal_pan_angle
+                    .next(read_gimbal_angle(control_point, GIMBAL_PAN_ELEMENT)),
+                gimbal_tilt_angle: gimbal_tilt_angle
+                    .next(read_gimbal_angle(control_point, GIMBAL_TILT_ELEMENT)),
                 devices: effective_devices,
             }
         })
@@ -9205,5 +9339,190 @@ mod tests {
                 wire as f64 / 1e6,
             );
         }
+    }
+
+    fn sequence_element(tag: Tag, items: Vec<InMemDicomObject>) -> DataElement<InMemDicomObject> {
+        DataElement::new(
+            tag,
+            VR::SQ,
+            Value::from(dicom_core::value::DataSetSequence::from(items)),
+        )
+    }
+
+    fn plan_item(values: &[(Tag, VR, &str)]) -> InMemDicomObject {
+        InMemDicomObject::from_element_iter(
+            values
+                .iter()
+                .map(|(tag, vr, value)| DataElement::new(*tag, *vr, PrimitiveValue::from(*value))),
+        )
+    }
+
+    fn number(value: f64, inherited: bool) -> RtPlanNumber {
+        RtPlanNumber {
+            value: Some(value),
+            inherited,
+            unreadable: false,
+        }
+    }
+
+    /// The BEV information of a plan, read back from a file with the transfer syntax.
+    fn bev_info_of(
+        setups: Vec<InMemDicomObject>,
+        beams: Vec<InMemDicomObject>,
+        transfer_syntax: &str,
+    ) -> RtPlanBevInfo {
+        let mut plan = plan_item(&[(tags::MODALITY, VR::CS, "RTPLAN")]);
+        plan.put(sequence_element(BEAM_SEQUENCE, beams));
+        plan.put(sequence_element(PATIENT_SETUP_SEQUENCE, setups));
+        let syntax = TransferSyntaxRegistry.get(transfer_syntax).unwrap();
+        let mut bytes = Vec::new();
+        plan.write_dataset_with_ts(&mut bytes, syntax).unwrap();
+        let plan = InMemDicomObject::read_dataset_with_ts(bytes.as_slice(), syntax)
+            .unwrap()
+            .with_meta(
+                FileMetaTableBuilder::new()
+                    .transfer_syntax(transfer_syntax)
+                    .media_storage_sop_class_uid("1.2.840.10008.5.1.4.1.1.481.5")
+                    .media_storage_sop_instance_uid("1.2.3"),
+            )
+            .unwrap();
+        rt_plan_bev_info(&plan, &TextValues::default()).unwrap()
+    }
+
+    #[test]
+    fn bev_angles_carry_over_until_they_change() {
+        let points = effective_control_points(&[
+            plan_item(&[
+                (GANTRY_ANGLE, VR::DS, "181"),
+                (GANTRY_ROTATION_DIRECTION, VR::CS, "CW"),
+                (PATIENT_SUPPORT_ANGLE, VR::DS, "10 "),
+            ]),
+            plan_item(&[(GANTRY_ANGLE, VR::DS, "185.5")]),
+            plan_item(&[(GANTRY_ANGLE, VR::DS, "")]),
+        ]);
+        let gantry = points.iter().map(|point| point.gantry_angle.clone());
+        assert_eq!(
+            gantry.collect::<Vec<_>>(),
+            [
+                number(181.0, false),
+                number(185.5, false),
+                number(185.5, true)
+            ]
+        );
+        assert_eq!(points[0].couch_angle, number(10.0, false));
+        assert_eq!(points[2].couch_angle, number(10.0, true));
+        assert_eq!(points[2].gantry_rotation_direction.as_deref(), Some("CW"));
+        assert_eq!(points[2].collimator_angle, RtPlanNumber::default());
+    }
+
+    #[test]
+    fn unreadable_bev_angles_do_not_take_the_value_before() {
+        for text in ["12x", "nan", "inf", "10\\20"] {
+            let points = effective_control_points(&[
+                plan_item(&[(GANTRY_ANGLE, VR::DS, "10")]),
+                plan_item(&[(GANTRY_ANGLE, VR::DS, text)]),
+                plan_item(&[]),
+                plan_item(&[(GANTRY_ANGLE, VR::DS, "30")]),
+            ]);
+            let unreadable = |inherited| RtPlanNumber {
+                value: None,
+                inherited,
+                unreadable: true,
+            };
+            assert_eq!(points[1].gantry_angle, unreadable(false), "{text}");
+            assert_eq!(points[2].gantry_angle, unreadable(true), "{text}");
+            assert_eq!(points[3].gantry_angle, number(30.0, false), "{text}");
+        }
+    }
+
+    #[test]
+    fn gimbal_angles_are_read_from_the_block_of_their_creator() {
+        // With Implicit VR the private angles come as bytes without a VR.
+        for transfer_syntax in [
+            uids::IMPLICIT_VR_LITTLE_ENDIAN,
+            uids::EXPLICIT_VR_LITTLE_ENDIAN,
+        ] {
+            let first = plan_item(&[
+                (PATIENT_SUPPORT_ANGLE, VR::DS, "20"),
+                (Tag(0x30FF, 0x0010), VR::LO, "OTHER"),
+                (Tag(0x30FF, 0x0011), VR::LO, "HITACHI"),
+                (Tag(0x30FF, 0x1000), VR::DS, "99"),
+                (Tag(0x30FF, 0x1100), VR::DS, "2.5"),
+                (Tag(0x30FF, 0x1101), VR::DS, "357.62"),
+            ]);
+            let mut second = plan_item(&[]);
+            second.put(DataElement::new(
+                TABLE_TOP_PITCH_ANGLE,
+                VR::FL,
+                PrimitiveValue::from(1.5_f32),
+            ));
+            let mut oxray = plan_item(&[(SOURCE_AXIS_DISTANCE, VR::DS, "1000")]);
+            oxray.put(sequence_element(
+                CONTROL_POINT_SEQUENCE,
+                vec![first, second],
+            ));
+            let mut other = plan_item(&[]);
+            other.put(sequence_element(
+                CONTROL_POINT_SEQUENCE,
+                vec![plan_item(&[
+                    (Tag(0x30FF, 0x0010), VR::LO, "OTHER"),
+                    (Tag(0x30FF, 0x1000), VR::DS, "2.5"),
+                ])],
+            ));
+            let info = bev_info_of(vec![], vec![oxray, other], transfer_syntax);
+            let beam = &info.beams[0];
+            assert!(beam.has_gimbal, "{transfer_syntax}");
+            assert_eq!(beam.source_axis_distance, Some(1000.0));
+            let [first, second] = &beam.control_points[..] else {
+                panic!("two control points expected");
+            };
+            assert_eq!(first.gimbal_pan_angle, number(2.5, false));
+            assert_eq!(first.gimbal_tilt_angle, number(357.62, false));
+            assert_eq!(second.gimbal_pan_angle, number(2.5, true));
+            assert_eq!(second.table_top_pitch_angle, number(1.5, false));
+            assert!(!info.beams[1].has_gimbal);
+            assert_eq!(
+                info.beams[1].control_points[0].gimbal_pan_angle,
+                RtPlanNumber::default()
+            );
+        }
+    }
+
+    #[test]
+    fn patient_position_is_that_of_the_setup_of_the_beam() {
+        let setup = |number: &str, position: &str| {
+            plan_item(&[
+                (tags::PATIENT_POSITION, VR::CS, position),
+                (PATIENT_SETUP_NUMBER, VR::IS, number),
+            ])
+        };
+        let positions = |setups: Vec<InMemDicomObject>, references: &[&str]| {
+            let beams = references
+                .iter()
+                .map(|number| match *number {
+                    "" => plan_item(&[]),
+                    number => plan_item(&[(REFERENCED_PATIENT_SETUP_NUMBER, VR::IS, number)]),
+                })
+                .collect();
+            bev_info_of(setups, beams, uids::EXPLICIT_VR_LITTLE_ENDIAN)
+                .beams
+                .into_iter()
+                .map(|beam| beam.patient_position)
+                .collect::<Vec<_>>()
+        };
+        let some = |position: &str| Some(position.to_string());
+        assert_eq!(
+            positions(
+                vec![setup("1", "HFS"), setup("2", "FFP")],
+                &["2", "1", "3", ""]
+            ),
+            [some("FFP"), some("HFS"), None, None]
+        );
+        assert_eq!(
+            positions(vec![setup("1", "HFS")], &["", "2"]),
+            [some("HFS"), None]
+        );
+        assert_eq!(positions(vec![setup("1", "")], &["1"]), [None]);
+        assert_eq!(positions(vec![], &["1"]), [None]);
     }
 }

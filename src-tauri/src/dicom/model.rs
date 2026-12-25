@@ -121,6 +121,12 @@ pub struct RtPlanBeam {
     pub beam_index: usize,
     pub beam_number: Option<i32>,
     pub beam_name: Option<String>,
+    /// Patient Position of the patient setup the beam refers to.
+    pub patient_position: Option<String>,
+    pub source_axis_distance: Option<f64>,
+    /// The beam has the gimbal attributes of OXRAY (an O-ring machine), whose ring angle is
+    /// stored as the Patient Support Angle.
+    pub has_gimbal: bool,
     pub devices: Vec<RtPlanBeamLimitingDeviceDefinition>,
     pub control_points: Vec<RtPlanControlPoint>,
 }
@@ -136,13 +142,29 @@ pub struct RtPlanBeamLimitingDeviceDefinition {
 pub struct RtPlanControlPoint {
     pub control_point_index: usize,
     pub nominal_index: Option<i32>,
-    pub gantry_angle: Option<f64>,
-    pub gantry_angle_inherited: bool,
-    pub collimator_angle: Option<f64>,
-    pub collimator_angle_inherited: bool,
-    pub couch_angle: Option<f64>,
-    pub couch_angle_inherited: bool,
+    pub gantry_angle: RtPlanNumber,
+    pub gantry_rotation_direction: Option<String>,
+    pub collimator_angle: RtPlanNumber,
+    pub couch_angle: RtPlanNumber,
+    pub table_top_eccentric_angle: RtPlanNumber,
+    pub table_top_pitch_angle: RtPlanNumber,
+    pub table_top_roll_angle: RtPlanNumber,
+    pub gantry_pitch_angle: RtPlanNumber,
+    pub gimbal_pan_angle: RtPlanNumber,
+    pub gimbal_tilt_angle: RtPlanNumber,
     pub devices: Vec<RtPlanBeamLimitingDevicePosition>,
+}
+
+/// The number in effect at a control point. Control points after the first one only contain
+/// the values that change, so the others come from the control points before.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+pub struct RtPlanNumber {
+    pub value: Option<f64>,
+    /// The value comes from an earlier control point.
+    pub inherited: bool,
+    /// The plan has a value that is not a single number. It is not replaced by the value of an
+    /// earlier control point, which would not be the one that is meant.
+    pub unreadable: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
