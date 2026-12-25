@@ -271,7 +271,7 @@ export function roomScene(beam: RtPlanBeam, controlPoint: RtPlanControlPoint): R
   ]
 
   const collimatorAngle = controlPoint.collimator_angle.value
-  const distance = beam.source_axis_distance
+  const distance = beam.source_axis_distance.value
   const bounds = fieldBounds(beam, controlPoint)
   let field: RoomScene['field']
   if (bounds && typeof collimatorAngle === 'number' && distance && distance > 0) {

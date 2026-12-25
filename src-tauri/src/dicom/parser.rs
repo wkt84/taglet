@@ -28,8 +28,9 @@ use super::deflate;
 use super::model::{
     DicomFileContent, DicomFrameImage, DicomFramePixels, DicomImageInfo, DicomNode, DicomTagInfo,
     RtPlanBeam, RtPlanBeamLimitingDeviceDefinition, RtPlanBeamLimitingDevicePosition,
-    RtPlanBevInfo, RtPlanControlPoint, RtPlanNumber, RtStructBounds, RtStructContour, RtStructData,
-    RtStructInfo, RtStructPoint, RtStructRoi, RtStructSlice, RtStructSliceContours,
+    RtPlanBeamMeterset, RtPlanBevInfo, RtPlanControlPoint, RtPlanNumber, RtPlanValue,
+    RtStructBounds, RtStructContour, RtStructData, RtStructInfo, RtStructPoint, RtStructRoi,
+    RtStructSlice, RtStructSliceContours,
 };
 use super::private::validate_private_nodes;
 use super::replace;
@@ -57,7 +58,40 @@ const TABLE_TOP_ECCENTRIC_ANGLE: Tag = Tag(0x300A, 0x0125);
 const TABLE_TOP_PITCH_ANGLE: Tag = Tag(0x300A, 0x0140);
 const TABLE_TOP_ROLL_ANGLE: Tag = Tag(0x300A, 0x0144);
 const GANTRY_PITCH_ANGLE: Tag = Tag(0x300A, 0x014A);
+const COLLIMATOR_ROTATION_DIRECTION: Tag = Tag(0x300A, 0x0121);
+const PATIENT_SUPPORT_ROTATION_DIRECTION: Tag = Tag(0x300A, 0x0123);
 const SOURCE_AXIS_DISTANCE: Tag = Tag(0x300A, 0x00B4);
+const TREATMENT_MACHINE_NAME: Tag = Tag(0x300A, 0x00B2);
+const PRIMARY_DOSIMETER_UNIT: Tag = Tag(0x300A, 0x00B3);
+const BEAM_DESCRIPTION: Tag = Tag(0x300A, 0x00C3);
+const BEAM_TYPE: Tag = Tag(0x300A, 0x00C4);
+const RADIATION_TYPE: Tag = Tag(0x300A, 0x00C6);
+const TREATMENT_DELIVERY_TYPE: Tag = Tag(0x300A, 0x00CE);
+const NUMBER_OF_WEDGES: Tag = Tag(0x300A, 0x00D0);
+const NUMBER_OF_COMPENSATORS: Tag = Tag(0x300A, 0x00E0);
+const NUMBER_OF_BOLI: Tag = Tag(0x300A, 0x00ED);
+const NUMBER_OF_BLOCKS: Tag = Tag(0x300A, 0x00F0);
+const APPLICATOR_SEQUENCE: Tag = Tag(0x300A, 0x0107);
+const APPLICATOR_ID: Tag = Tag(0x300A, 0x0108);
+const FINAL_CUMULATIVE_METERSET_WEIGHT: Tag = Tag(0x300A, 0x010E);
+const NUMBER_OF_CONTROL_POINTS: Tag = Tag(0x300A, 0x0110);
+const PRIMARY_FLUENCE_MODE_SEQUENCE: Tag = Tag(0x3002, 0x0050);
+const FLUENCE_MODE: Tag = Tag(0x3002, 0x0051);
+const FLUENCE_MODE_ID: Tag = Tag(0x3002, 0x0052);
+const NOMINAL_BEAM_ENERGY: Tag = Tag(0x300A, 0x0114);
+const DOSE_RATE_SET: Tag = Tag(0x300A, 0x0115);
+const TABLE_TOP_VERTICAL_POSITION: Tag = Tag(0x300A, 0x0128);
+const TABLE_TOP_LONGITUDINAL_POSITION: Tag = Tag(0x300A, 0x0129);
+const TABLE_TOP_LATERAL_POSITION: Tag = Tag(0x300A, 0x012A);
+const ISOCENTER_POSITION: Tag = Tag(0x300A, 0x012C);
+const SOURCE_TO_SURFACE_DISTANCE: Tag = Tag(0x300A, 0x0130);
+const CUMULATIVE_METERSET_WEIGHT: Tag = Tag(0x300A, 0x0134);
+const FRACTION_GROUP_SEQUENCE: Tag = Tag(0x300A, 0x0070);
+const FRACTION_GROUP_NUMBER: Tag = Tag(0x300A, 0x0071);
+const BEAM_DOSE: Tag = Tag(0x300A, 0x0084);
+const BEAM_METERSET: Tag = Tag(0x300A, 0x0086);
+const REFERENCED_BEAM_SEQUENCE: Tag = Tag(0x300C, 0x0004);
+const REFERENCED_BEAM_NUMBER: Tag = Tag(0x300C, 0x0006);
 const PATIENT_SETUP_SEQUENCE: Tag = Tag(0x300A, 0x0180);
 const PATIENT_SETUP_NUMBER: Tag = Tag(0x300A, 0x0182);
 const REFERENCED_PATIENT_SETUP_NUMBER: Tag = Tag(0x300C, 0x006A);
@@ -756,17 +790,61 @@ pub fn rt_plan_bev_info(
                 sequence_items(beam, CONTROL_POINT_SEQUENCE).unwrap_or_default();
             let control_points = effective_control_points(control_point_items);
 
+            let beam_path = [format_tag(BEAM_SEQUENCE), format!("Item#{beam_index}")];
+            let beam_text = |tag| filled_text(get_text(beam, tag, text, &beam_path));
+            let beam_number = get_i32(beam, BEAM_NUMBER);
+            let first_item = |tag| sequence_items(beam, tag).and_then(|items| items.first());
+
             RtPlanBeam {
                 beam_index,
-                beam_number: get_i32(beam, BEAM_NUMBER),
-                beam_name: get_text(
+                beam_number,
+                beam_name: get_text(beam, BEAM_NAME, text, &beam_path),
+                description: beam_text(BEAM_DESCRIPTION),
+                beam_type: beam_text(BEAM_TYPE),
+                radiation_type: beam_text(RADIATION_TYPE),
+                treatment_delivery_type: beam_text(TREATMENT_DELIVERY_TYPE),
+                machine_name: beam_text(TREATMENT_MACHINE_NAME),
+                fluence_mode: first_item(PRIMARY_FLUENCE_MODE_SEQUENCE)
+                    .and_then(|item| filled_text(get_string(item, FLUENCE_MODE))),
+                fluence_mode_id: first_item(PRIMARY_FLUENCE_MODE_SEQUENCE).and_then(|item| {
+                    filled_text(get_text(
+                        item,
+                        FLUENCE_MODE_ID,
+                        text,
+                        &[
+                            beam_path[0].clone(),
+                            beam_path[1].clone(),
+                            format_tag(PRIMARY_FLUENCE_MODE_SEQUENCE),
+                            "Item#0".to_string(),
+                        ],
+                    ))
+                }),
+                applicator_id: first_item(APPLICATOR_SEQUENCE).and_then(|item| {
+                    filled_text(get_text(
+                        item,
+                        APPLICATOR_ID,
+                        text,
+                        &[
+                            beam_path[0].clone(),
+                            beam_path[1].clone(),
+                            format_tag(APPLICATOR_SEQUENCE),
+                            "Item#0".to_string(),
+                        ],
+                    ))
+                }),
+                dosimeter_unit: beam_text(PRIMARY_DOSIMETER_UNIT),
+                final_cumulative_meterset_weight: own_number(
                     beam,
-                    BEAM_NAME,
-                    text,
-                    &[format_tag(BEAM_SEQUENCE), format!("Item#{beam_index}")],
+                    FINAL_CUMULATIVE_METERSET_WEIGHT,
                 ),
+                number_of_control_points: own_number(beam, NUMBER_OF_CONTROL_POINTS),
+                number_of_wedges: own_number(beam, NUMBER_OF_WEDGES),
+                number_of_compensators: own_number(beam, NUMBER_OF_COMPENSATORS),
+                number_of_boli: own_number(beam, NUMBER_OF_BOLI),
+                number_of_blocks: own_number(beam, NUMBER_OF_BLOCKS),
+                metersets: beam_metersets(obj, beam_number),
                 patient_position: beam_patient_position(obj, beam),
-                source_axis_distance: read_number(beam, SOURCE_AXIS_DISTANCE).value(),
+                source_axis_distance: own_number(beam, SOURCE_AXIS_DISTANCE),
                 has_gimbal: control_point_items
                     .iter()
                     .any(|item| gimbal_block(item).is_some()),
@@ -3964,23 +4042,14 @@ fn beam_limiting_device_definitions(
         .unwrap_or_default()
 }
 
-/// A number as it is written in the file.
+/// A value as it is written in the file.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum WrittenNumber {
+enum Written<T> {
     /// No element, or an empty one.
     Missing,
-    /// Anything but a single finite number.
+    /// Not the finite number (or numbers) it should be.
     Unreadable,
-    Value(f64),
-}
-
-impl WrittenNumber {
-    fn value(self) -> Option<f64> {
-        match self {
-            WrittenNumber::Value(value) => Some(value),
-            _ => None,
-        }
-    }
+    Value(T),
 }
 
 /// The text of an element, also when it is private and has no VR in the file (Implicit VR),
@@ -3996,30 +4065,71 @@ fn element_text(obj: &InMemDicomObject, tag: Tag) -> Option<String> {
     .map(|text| text.trim_matches(|c| c == '\0' || c == ' ').to_string())
 }
 
-fn read_number(obj: &InMemDicomObject, tag: Tag) -> WrittenNumber {
+fn read_numbers<const N: usize>(obj: &InMemDicomObject, tag: Tag) -> Written<[f64; N]> {
     let Some(element) = obj.get(tag) else {
-        return WrittenNumber::Missing;
+        return Written::Missing;
     };
     let Value::Primitive(value) = element.value() else {
-        return WrittenNumber::Unreadable;
+        return Written::Unreadable;
     };
-    let number = match value {
-        PrimitiveValue::Empty => return WrittenNumber::Missing,
+    let numbers = match value {
+        PrimitiveValue::Empty => return Written::Missing,
         PrimitiveValue::Str(_) | PrimitiveValue::Strs(_) | PrimitiveValue::U8(_) => {
             match element_text(obj, tag) {
-                Some(text) if text.is_empty() => return WrittenNumber::Missing,
-                text => text.and_then(|text| text.parse::<f64>().ok()),
+                Some(text) if text.is_empty() => return Written::Missing,
+                text => text.and_then(|text| {
+                    text.split('\\')
+                        .map(|number| number.trim().parse::<f64>().ok())
+                        .collect::<Option<Vec<_>>>()
+                }),
             }
         }
-        value => match value.to_multi_float64().as_deref() {
-            Ok([number]) => Some(*number),
-            _ => None,
-        },
+        value => value.to_multi_float64().ok(),
     };
-    match number {
-        Some(number) if number.is_finite() => WrittenNumber::Value(number),
-        _ => WrittenNumber::Unreadable,
+    match numbers.and_then(|numbers| <[f64; N]>::try_from(numbers).ok()) {
+        Some(numbers) if numbers.iter().all(|number| number.is_finite()) => Written::Value(numbers),
+        _ => Written::Unreadable,
     }
+}
+
+fn read_number(obj: &InMemDicomObject, tag: Tag) -> Written<f64> {
+    match read_numbers(obj, tag) {
+        Written::Missing => Written::Missing,
+        Written::Unreadable => Written::Unreadable,
+        Written::Value([number]) => Written::Value(number),
+    }
+}
+
+/// A number that does not depend on earlier control points.
+fn own_number(obj: &InMemDicomObject, tag: Tag) -> RtPlanNumber {
+    Carried::default().next(read_number(obj, tag))
+}
+
+fn filled_text(text: Option<String>) -> Option<String> {
+    text.map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+/// The metersets of a beam, by fraction group.
+fn beam_metersets(obj: &InMemDicomObject, beam_number: Option<i32>) -> Vec<RtPlanBeamMeterset> {
+    let Some(beam_number) = beam_number else {
+        return Vec::new();
+    };
+    sequence_items(obj, FRACTION_GROUP_SEQUENCE)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|group| {
+            sequence_items(group, REFERENCED_BEAM_SEQUENCE)
+                .unwrap_or_default()
+                .iter()
+                .filter(|beam| get_i32(beam, REFERENCED_BEAM_NUMBER) == Some(beam_number))
+                .map(|beam| RtPlanBeamMeterset {
+                    fraction_group_number: get_i32(group, FRACTION_GROUP_NUMBER),
+                    beam_meterset: own_number(beam, BEAM_METERSET),
+                    beam_dose: own_number(beam, BEAM_DOSE),
+                })
+        })
+        .collect()
 }
 
 /// The block that the private creator of the gimbal angles reserves, i.e. xx in (30FF,xx00).
@@ -4030,8 +4140,8 @@ fn gimbal_block(control_point: &InMemDicomObject) -> Option<u16> {
     })
 }
 
-fn read_gimbal_angle(control_point: &InMemDicomObject, element: u16) -> WrittenNumber {
-    gimbal_block(control_point).map_or(WrittenNumber::Missing, |block| {
+fn read_gimbal_angle(control_point: &InMemDicomObject, element: u16) -> Written<f64> {
+    gimbal_block(control_point).map_or(Written::Missing, |block| {
         read_number(control_point, Tag(GIMBAL_GROUP, block << 8 | element))
     })
 }
@@ -4058,21 +4168,26 @@ fn beam_patient_position(obj: &InMemDicomObject, beam: &InMemDicomObject) -> Opt
         .filter(|position| !position.is_empty())
 }
 
-/// Keeps the number in effect while going through the control points.
+/// Keeps the value in effect while going through the control points.
 #[derive(Default)]
-struct CarriedNumber(RtPlanNumber);
+struct Carried<T>(RtPlanValue<T>);
 
-impl CarriedNumber {
-    fn next(&mut self, written: WrittenNumber) -> RtPlanNumber {
+impl<T: Copy> Carried<T> {
+    fn next(&mut self, written: Written<T>) -> RtPlanValue<T> {
         match written {
-            WrittenNumber::Missing => {
-                self.0.inherited = self.0.value.is_some() || self.0.unreadable
-            }
-            written => {
-                self.0 = RtPlanNumber {
-                    value: written.value(),
+            Written::Missing => self.0.inherited = self.0.value.is_some() || self.0.unreadable,
+            Written::Unreadable => {
+                self.0 = RtPlanValue {
+                    value: None,
                     inherited: false,
-                    unreadable: written == WrittenNumber::Unreadable,
+                    unreadable: true,
+                }
+            }
+            Written::Value(value) => {
+                self.0 = RtPlanValue {
+                    value: Some(value),
+                    inherited: false,
+                    unreadable: false,
                 }
             }
         }
@@ -4080,29 +4195,39 @@ impl CarriedNumber {
     }
 }
 
+/// Keeps the text in effect, such as a rotation direction, while going through the control points.
+fn carry_text(carried: &mut Option<String>, item: &InMemDicomObject, tag: Tag) -> Option<String> {
+    if let Some(text) = filled_text(element_text(item, tag)) {
+        *carried = Some(text.to_uppercase());
+    }
+    carried.clone()
+}
+
 fn effective_control_points(items: &[InMemDicomObject]) -> Vec<RtPlanControlPoint> {
-    let mut gantry_angle = CarriedNumber::default();
+    let mut gantry_angle = Carried::default();
     let mut gantry_rotation_direction = None;
-    let mut collimator_angle = CarriedNumber::default();
-    let mut couch_angle = CarriedNumber::default();
-    let mut table_top_eccentric_angle = CarriedNumber::default();
-    let mut table_top_pitch_angle = CarriedNumber::default();
-    let mut table_top_roll_angle = CarriedNumber::default();
-    let mut gantry_pitch_angle = CarriedNumber::default();
-    let mut gimbal_pan_angle = CarriedNumber::default();
-    let mut gimbal_tilt_angle = CarriedNumber::default();
+    let mut collimator_rotation_direction = None;
+    let mut couch_rotation_direction = None;
+    let mut nominal_beam_energy = Carried::default();
+    let mut dose_rate_set = Carried::default();
+    let mut isocenter_position = Carried::default();
+    let mut table_top_vertical_position = Carried::default();
+    let mut table_top_longitudinal_position = Carried::default();
+    let mut table_top_lateral_position = Carried::default();
+    let mut collimator_angle = Carried::default();
+    let mut couch_angle = Carried::default();
+    let mut table_top_eccentric_angle = Carried::default();
+    let mut table_top_pitch_angle = Carried::default();
+    let mut table_top_roll_angle = Carried::default();
+    let mut gantry_pitch_angle = Carried::default();
+    let mut gimbal_pan_angle = Carried::default();
+    let mut gimbal_tilt_angle = Carried::default();
     let mut devices = HashMap::<String, Vec<f64>>::new();
 
     items
         .iter()
         .enumerate()
         .map(|(control_point_index, control_point)| {
-            if let Some(direction) = element_text(control_point, GANTRY_ROTATION_DIRECTION)
-                .filter(|direction| !direction.is_empty())
-            {
-                gantry_rotation_direction = Some(direction.to_uppercase());
-            }
-
             let updated_devices = beam_limiting_device_positions(control_point)
                 .into_iter()
                 .map(|device| {
@@ -4127,7 +4252,34 @@ fn effective_control_points(items: &[InMemDicomObject]) -> Vec<RtPlanControlPoin
                 control_point_index,
                 nominal_index: get_i32(control_point, CONTROL_POINT_INDEX),
                 gantry_angle: gantry_angle.next(read_number(control_point, GANTRY_ANGLE)),
-                gantry_rotation_direction: gantry_rotation_direction.clone(),
+                gantry_rotation_direction: carry_text(
+                    &mut gantry_rotation_direction,
+                    control_point,
+                    GANTRY_ROTATION_DIRECTION,
+                ),
+                collimator_rotation_direction: carry_text(
+                    &mut collimator_rotation_direction,
+                    control_point,
+                    COLLIMATOR_ROTATION_DIRECTION,
+                ),
+                couch_rotation_direction: carry_text(
+                    &mut couch_rotation_direction,
+                    control_point,
+                    PATIENT_SUPPORT_ROTATION_DIRECTION,
+                ),
+                cumulative_meterset_weight: own_number(control_point, CUMULATIVE_METERSET_WEIGHT),
+                source_to_surface_distance: own_number(control_point, SOURCE_TO_SURFACE_DISTANCE),
+                nominal_beam_energy: nominal_beam_energy
+                    .next(read_number(control_point, NOMINAL_BEAM_ENERGY)),
+                dose_rate_set: dose_rate_set.next(read_number(control_point, DOSE_RATE_SET)),
+                isocenter_position: isocenter_position
+                    .next(read_numbers(control_point, ISOCENTER_POSITION)),
+                table_top_vertical_position: table_top_vertical_position
+                    .next(read_number(control_point, TABLE_TOP_VERTICAL_POSITION)),
+                table_top_longitudinal_position: table_top_longitudinal_position
+                    .next(read_number(control_point, TABLE_TOP_LONGITUDINAL_POSITION)),
+                table_top_lateral_position: table_top_lateral_position
+                    .next(read_number(control_point, TABLE_TOP_LATERAL_POSITION)),
                 collimator_angle: collimator_angle
                     .next(read_number(control_point, BEAM_LIMITING_DEVICE_ANGLE)),
                 couch_angle: couch_angle.next(read_number(control_point, PATIENT_SUPPORT_ANGLE)),
@@ -9472,7 +9624,7 @@ mod tests {
             let info = bev_info_of(vec![], vec![oxray, other], transfer_syntax);
             let beam = &info.beams[0];
             assert!(beam.has_gimbal, "{transfer_syntax}");
-            assert_eq!(beam.source_axis_distance, Some(1000.0));
+            assert_eq!(beam.source_axis_distance, number(1000.0, false));
             let [first, second] = &beam.control_points[..] else {
                 panic!("two control points expected");
             };
@@ -9524,5 +9676,106 @@ mod tests {
         );
         assert_eq!(positions(vec![setup("1", "")], &["1"]), [None]);
         assert_eq!(positions(vec![], &["1"]), [None]);
+    }
+
+    #[test]
+    fn beam_parameters_are_read() {
+        let mut beam = plan_item(&[
+            (BEAM_NUMBER, VR::IS, "2"),
+            (RADIATION_TYPE, VR::CS, "PHOTON"),
+            (TREATMENT_MACHINE_NAME, VR::SH, "LINAC "),
+            (BEAM_DESCRIPTION, VR::ST, ""),
+            (PRIMARY_DOSIMETER_UNIT, VR::CS, "MU"),
+            (FINAL_CUMULATIVE_METERSET_WEIGHT, VR::DS, "1"),
+            (NUMBER_OF_WEDGES, VR::IS, "0"),
+            (NUMBER_OF_BLOCKS, VR::IS, "x"),
+        ]);
+        beam.put(sequence_element(
+            PRIMARY_FLUENCE_MODE_SEQUENCE,
+            vec![plan_item(&[
+                (FLUENCE_MODE, VR::CS, "NON_STANDARD"),
+                (FLUENCE_MODE_ID, VR::SH, "FFF"),
+            ])],
+        ));
+        beam.put(sequence_element(
+            CONTROL_POINT_SEQUENCE,
+            vec![
+                plan_item(&[
+                    (NOMINAL_BEAM_ENERGY, VR::DS, "6"),
+                    (DOSE_RATE_SET, VR::DS, "600"),
+                    (ISOCENTER_POSITION, VR::DS, "1.5\\-2\\3"),
+                    (TABLE_TOP_VERTICAL_POSITION, VR::DS, ""),
+                    (SOURCE_TO_SURFACE_DISTANCE, VR::DS, "900"),
+                    (CUMULATIVE_METERSET_WEIGHT, VR::DS, "0"),
+                ]),
+                plan_item(&[(COLLIMATOR_ROTATION_DIRECTION, VR::CS, "NONE")]),
+                plan_item(&[(ISOCENTER_POSITION, VR::DS, "1\\2")]),
+            ],
+        ));
+        let info = bev_info_of(vec![], vec![beam], uids::IMPLICIT_VR_LITTLE_ENDIAN);
+        let beam = &info.beams[0];
+        assert_eq!(beam.radiation_type.as_deref(), Some("PHOTON"));
+        assert_eq!(beam.machine_name.as_deref(), Some("LINAC"));
+        assert_eq!(beam.description, None);
+        assert_eq!(beam.fluence_mode.as_deref(), Some("NON_STANDARD"));
+        assert_eq!(beam.fluence_mode_id.as_deref(), Some("FFF"));
+        assert_eq!(beam.dosimeter_unit.as_deref(), Some("MU"));
+        assert_eq!(beam.final_cumulative_meterset_weight, number(1.0, false));
+        assert_eq!(beam.number_of_wedges, number(0.0, false));
+        assert!(beam.number_of_blocks.unreadable);
+        assert!(beam.metersets.is_empty());
+
+        let [first, second, third] = &beam.control_points[..] else {
+            panic!("three control points expected");
+        };
+        assert_eq!(first.isocenter_position.value, Some([1.5, -2.0, 3.0]));
+        assert!(second.isocenter_position.inherited);
+        assert_eq!(second.isocenter_position.value, Some([1.5, -2.0, 3.0]));
+        assert!(third.isocenter_position.unreadable);
+        assert_eq!(first.table_top_vertical_position, RtPlanNumber::default());
+        assert_eq!(second.nominal_beam_energy, number(6.0, true));
+        assert_eq!(second.dose_rate_set, number(600.0, true));
+        assert_eq!(third.collimator_rotation_direction.as_deref(), Some("NONE"));
+        // These two are only valid for their own control point.
+        assert_eq!(first.cumulative_meterset_weight, number(0.0, false));
+        assert_eq!(second.cumulative_meterset_weight, RtPlanNumber::default());
+        assert_eq!(first.source_to_surface_distance, number(900.0, false));
+        assert_eq!(second.source_to_surface_distance, RtPlanNumber::default());
+    }
+
+    #[test]
+    fn metersets_are_those_of_the_beam_in_each_fraction_group() {
+        let reference = |beam: &str, meterset: &str| {
+            plan_item(&[
+                (REFERENCED_BEAM_NUMBER, VR::IS, beam),
+                (BEAM_METERSET, VR::DS, meterset),
+            ])
+        };
+        let group = |number: &str, references| {
+            let mut group = plan_item(&[(FRACTION_GROUP_NUMBER, VR::IS, number)]);
+            group.put(sequence_element(REFERENCED_BEAM_SEQUENCE, references));
+            group
+        };
+        let mut plan = plan_item(&[]);
+        plan.put(sequence_element(
+            FRACTION_GROUP_SEQUENCE,
+            vec![
+                group("1", vec![reference("1", "100"), reference("2", "200.5")]),
+                group("2", vec![reference("2", "50")]),
+            ],
+        ));
+        let metersets = |beam| {
+            beam_metersets(&plan, beam)
+                .iter()
+                .map(|item| (item.fraction_group_number, item.beam_meterset.value))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(metersets(Some(1)), [(Some(1), Some(100.0))]);
+        assert_eq!(
+            metersets(Some(2)),
+            [(Some(1), Some(200.5)), (Some(2), Some(50.0))]
+        );
+        assert_eq!(metersets(Some(3)), []);
+        assert_eq!(metersets(None), []);
     }
 }
