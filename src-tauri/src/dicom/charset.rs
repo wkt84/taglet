@@ -1,10 +1,12 @@
 //! Text decoding by Specific Character Set (0008,0005), including Japanese ISO 2022
 //! code extensions (PS3.5 6.1.2.5 / Annex H).
 //!
-//! dicom-rs 0.7 does not support ISO 2022 IR 13 / 87 / 159, only looks at the first
-//! value of (0008,0005), and never restores the parent character set when a sequence
-//! item ends. Taglet therefore decodes text values from their original bytes itself
-//! (see `text_values`), using the rules in this module, and uses the `dicom_rs_*`
+//! dicom-rs (0.10) only looks at the first value of (0008,0005), so it does not follow
+//! ISO 2022 code extensions (it reads "ISO 2022 IR 13\\ISO 2022 IR 87" as ISO_IR 13,
+//! that is Windows-31J, leaving the escape sequences and JIS X 0208 bytes as they are),
+//! does not support ISO 2022 IR 159, and never restores the parent character set when a
+//! sequence item ends. Taglet therefore decodes text values from their original bytes
+//! itself (see `text_values`), using the rules in this module, and uses the `dicom_rs_*`
 //! helpers to tell whether dicom-rs keeps a value's bytes intact on save.
 
 use dicom_core::VR;
@@ -571,9 +573,22 @@ pub fn dicom_rs_codec_is_byte_transparent(codec: &SpecificCharacterSet) -> bool 
     matches!(codec.name().as_ref(), "ISO_IR 6" | "ISO_IR 100")
 }
 
-/// The string that dicom-rs writes as exactly `bytes` with a byte-transparent codec.
-pub fn byte_transparent_string(bytes: &[u8]) -> String {
-    latin1(bytes)
+/// Whether dicom-rs, reading and writing text with `codec`, keeps the bytes of the text
+/// Taglet encodes itself, so that Taglet can hand them to it as strings (see
+/// `dicom_rs_string_for`): byte-transparent codecs, and ISO_IR 13 (which dicom-rs 0.10
+/// reads as Windows-31J), which keeps the bytes Taglet writes in ISO 2022 (0x00-0x7F,
+/// escape sequences included, and the JIS X 0201 katakana 0xA1-0xDF). dicom-rs takes
+/// its codec from the first value of Specific Character Set (see
+/// `dicom_rs_codec_after`), so a Japanese "ISO 2022 IR 13\ISO 2022 IR 87" file is read
+/// with ISO_IR 13.
+pub fn dicom_rs_codec_keeps_taglet_text(codec: &SpecificCharacterSet) -> bool {
+    dicom_rs_codec_is_byte_transparent(codec) || codec.name() == "ISO_IR 13"
+}
+
+/// The string that dicom-rs writes as exactly `bytes` with `codec`, if any.
+pub fn dicom_rs_string_for(codec: &SpecificCharacterSet, bytes: &[u8]) -> Option<String> {
+    let string = codec.decode(bytes).ok()?;
+    (codec.encode(&string).ok()? == bytes).then_some(string)
 }
 
 /// Whether dicom-rs, reading and writing a value with `codec`, writes back the same bytes.
@@ -800,9 +815,14 @@ mod tests {
         let default = SpecificCharacterSet::default();
         let utf8 = dicom_rs_codec_after(default, Some("ISO_IR 192"));
         assert_eq!(utf8.name(), "ISO_IR 192");
+        // dicom-rs 0.10 knows the Japanese character sets of the first value.
+        assert_eq!(
+            dicom_rs_codec_after(utf8.clone(), Some("ISO 2022 IR 13")).name(),
+            "ISO_IR 13"
+        );
         // Unknown and empty first values keep the current codec.
         assert_eq!(
-            dicom_rs_codec_after(utf8.clone(), Some("ISO_IR 13")).name(),
+            dicom_rs_codec_after(utf8.clone(), Some("ISO 2022 IR 159")).name(),
             "ISO_IR 192"
         );
         assert_eq!(
@@ -813,6 +833,43 @@ mod tests {
             dicom_rs_codec_after(utf8.clone(), None).name(),
             "ISO_IR 192"
         );
+    }
+
+    /// ISO_IR 13 (Windows-31J in dicom-rs) keeps every byte Taglet writes in ISO 2022
+    /// (`dicom_rs_codec_keeps_taglet_text`): 0x00-0x7F, escape sequences included, and
+    /// the JIS X 0201 katakana 0xA1-0xDF, alone and next to each other.
+    #[test]
+    fn iso_ir_13_keeps_the_bytes_taglet_writes_in_iso_2022() {
+        let codec = dicom_rs_codec_after(SpecificCharacterSet::default(), Some("ISO 2022 IR 13"));
+        assert!(dicom_rs_codec_keeps_taglet_text(&codec));
+        let bytes = (0x00_u8..=0x7F).chain(0xA1..=0xDF).collect::<Vec<_>>();
+        for byte in &bytes {
+            assert_eq!(
+                dicom_rs_string_for(&codec, &[*byte]).map(|_| ()),
+                Some(()),
+                "{byte:#04x}"
+            );
+        }
+        for pair in bytes.windows(2) {
+            assert!(dicom_rs_string_for(&codec, pair).is_some(), "{pair:02x?}");
+        }
+        assert!(dicom_rs_string_for(&codec, &bytes).is_some());
+        // Taglet's own encodings, as in PS3.5 Annex H.
+        for (charset_value, text) in [
+            (
+                "ISO 2022 IR 13\\ISO 2022 IR 87",
+                "ﾔﾏﾀﾞ^ﾀﾛｳ=山田^太郎=やまだ^たろう",
+            ),
+            ("\\ISO 2022 IR 87", "Yamada^Tarou=山田^太郎=やまだ^たろう"),
+        ] {
+            let encoded = charset(charset_value).encode(VR::PN, text).unwrap();
+            assert!(
+                dicom_rs_string_for(&codec, &encoded).is_some(),
+                "{charset_value}"
+            );
+        }
+        // Bytes outside them (Windows-31J lead bytes) are not kept.
+        assert!(dicom_rs_string_for(&codec, &[0x81]).is_none());
     }
 
     #[test]
