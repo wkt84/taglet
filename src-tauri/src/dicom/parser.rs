@@ -767,9 +767,7 @@ pub fn rt_plan_bev_info(
                 ),
                 patient_position: beam_patient_position(obj, beam),
                 source_axis_distance: read_number(beam, SOURCE_AXIS_DISTANCE).value(),
-                has_gimbal: control_point_items
-                    .iter()
-                    .any(|item| gimbal_block(item).is_some()),
+                has_gimbal: control_point_items.iter().any(has_gimbal_angle),
                 devices: beam_limiting_device_definitions(beam),
                 control_points,
             }
@@ -4027,6 +4025,19 @@ fn gimbal_block(control_point: &InMemDicomObject) -> Option<u16> {
     (0x10..=0xFF).find(|block| {
         element_text(control_point, Tag(GIMBAL_GROUP, *block))
             .is_some_and(|creator| creator.eq_ignore_ascii_case(GIMBAL_CREATOR))
+    })
+}
+
+/// The private creator alone does not make a beam one of OXRAY.
+fn has_gimbal_angle(control_point: &InMemDicomObject) -> bool {
+    gimbal_block(control_point).is_some_and(|block| {
+        [GIMBAL_PAN_ELEMENT, GIMBAL_TILT_ELEMENT]
+            .iter()
+            .any(|element| {
+                control_point
+                    .get(Tag(GIMBAL_GROUP, block << 8 | element))
+                    .is_some()
+            })
     })
 }
 
@@ -9469,7 +9480,15 @@ mod tests {
                     (Tag(0x30FF, 0x1000), VR::DS, "2.5"),
                 ])],
             ));
-            let info = bev_info_of(vec![], vec![oxray, other], transfer_syntax);
+            let mut creator_only = plan_item(&[]);
+            creator_only.put(sequence_element(
+                CONTROL_POINT_SEQUENCE,
+                vec![plan_item(&[
+                    (Tag(0x30FF, 0x0010), VR::LO, "HITACHI"),
+                    (Tag(0x30FF, 0x1002), VR::DS, "2.5"),
+                ])],
+            ));
+            let info = bev_info_of(vec![], vec![oxray, other, creator_only], transfer_syntax);
             let beam = &info.beams[0];
             assert!(beam.has_gimbal, "{transfer_syntax}");
             assert_eq!(beam.source_axis_distance, Some(1000.0));
@@ -9481,6 +9500,7 @@ mod tests {
             assert_eq!(second.gimbal_pan_angle, number(2.5, true));
             assert_eq!(second.table_top_pitch_angle, number(1.5, false));
             assert!(!info.beams[1].has_gimbal);
+            assert!(!info.beams[2].has_gimbal);
             assert_eq!(
                 info.beams[1].control_points[0].gimbal_pan_angle,
                 RtPlanNumber::default()

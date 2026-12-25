@@ -76,35 +76,37 @@ function overlap(a: [number, number], b: [number, number]): [number, number] {
 }
 
 /**
- * The rectangle around the opening of the jaws and all MLC layers, in the plane of the
- * isocenter, or undefined if it is closed or the plan does not say where it ends.
+ * The rectangle around the part that the jaws and all MLC layers leave open, in the plane of
+ * the isocenter, or undefined if nothing is open or the plan does not say where it ends.
  */
 export function fieldBounds(beam: RtPlanBeam, controlPoint: RtPlanControlPoint): FieldBounds | undefined {
-  const open: [number, number] = [-Infinity, Infinity]
-  const jaws = { x: jawPositions(controlPoint, 'X') ?? open, y: jawPositions(controlPoint, 'Y') ?? open }
-  let bounds: FieldBounds = jaws
+  const unlimited: [number, number] = [-Infinity, Infinity]
+  // The layers are combined opening by opening: rectangles around two layers can overlap
+  // although no part is open in both.
+  let openings: FieldBounds[] = [{
+    x: jawPositions(controlPoint, 'X') ?? unlimited,
+    y: jawPositions(controlPoint, 'Y') ?? unlimited,
+  }]
   for (const device of controlPoint.devices) {
     const axis = mlcAxis(device.device_type)
     if (!axis) continue
     const pairs = leafPairBoundaries(findDeviceDefinition(beam, device.device_type), device)
     if (!pairs) return undefined
-    const [along, across] = axis === 'X' ? [jaws.x, jaws.y] : [jaws.y, jaws.x]
-    let layer: { along: [number, number]; across: [number, number] } | undefined
-    pairs.forEach((pair, index) => {
-      const leaves = overlap([device.positions[index], device.positions[index + pairs.length]], along)
-      const width = overlap([Math.min(...pair), Math.max(...pair)], across)
-      if (leaves[1] - leaves[0] < CLOSED_LEAF_GAP || width[1] <= width[0]) return
-      layer = layer ? {
-        along: [Math.min(layer.along[0], leaves[0]), Math.max(layer.along[1], leaves[1])],
-        across: [Math.min(layer.across[0], width[0]), Math.max(layer.across[1], width[1])],
-      } : { along: leaves, across: width }
-    })
-    if (!layer) return undefined
-    bounds = {
-      x: overlap(bounds.x, axis === 'X' ? layer.along : layer.across),
-      y: overlap(bounds.y, axis === 'X' ? layer.across : layer.along),
-    }
+    openings = openings.flatMap((opening) => pairs.flatMap((pair, index) => {
+      const leaves: [number, number] = [device.positions[index], device.positions[index + pairs.length]]
+      const width: [number, number] = [Math.min(...pair), Math.max(...pair)]
+      const x = overlap(opening.x, axis === 'X' ? leaves : width)
+      const y = overlap(opening.y, axis === 'X' ? width : leaves)
+      const [along, across] = axis === 'X' ? [x, y] : [y, x]
+      return along[1] - along[0] >= CLOSED_LEAF_GAP && across[1] > across[0] ? [{ x, y }] : []
+    }))
   }
+  if (openings.length === 0) return undefined
+  const around = (axis: 'x' | 'y'): [number, number] => [
+    Math.min(...openings.map((opening) => opening[axis][0])),
+    Math.max(...openings.map((opening) => opening[axis][1])),
+  ]
+  const bounds = { x: around('x'), y: around('y') }
   const isOpen = [bounds.x, bounds.y].every(([low, high]) => high > low && Number.isFinite(high - low))
   return isOpen ? bounds : undefined
 }
