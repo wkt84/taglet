@@ -2,7 +2,7 @@
 
 import { signedAngle } from './beamDirection.ts'
 import { mlcAxis } from './bevGeometry.ts'
-import type { RtPlanBeam, RtPlanControlPoint, RtPlanNumber } from '../types/dicom'
+import type { RtPlanBeam, RtPlanControlPoint, RtPlanNumber, RtPlanValue } from '../types/dicom'
 
 export type Parameter = {
   name: string
@@ -10,17 +10,19 @@ export type Parameter = {
   values: string[]
   /** Not in the file, but calculated from it. */
   calculated?: boolean
+  /** The values say why there is nothing to show. */
+  problem?: boolean
 }
 
 function round(value: number) {
   return Number(value.toFixed(4))
 }
 
-export function numberText(number: RtPlanNumber, unit = '') {
-  const text = number.unreadable ? 'Unreadable'
-    : typeof number.value === 'number' ? `${number.value}${unit}` : undefined
-  if (text === undefined) return '-'
-  return number.inherited ? `${text} (inherited)` : text
+/** A value of the plan with its unit, and where it comes from. */
+export function valueText(value: RtPlanValue<number | string>, unit = '') {
+  if (!value.unreadable && (value.value === undefined || value.value === null)) return '-'
+  const text = value.unreadable ? 'Unreadable' : `${value.value}${unit}`
+  return value.inherited ? `${text} (inherited)` : text
 }
 
 const signed = (number: RtPlanNumber): RtPlanNumber => (
@@ -45,34 +47,56 @@ function byFractionGroup(beam: RtPlanBeam, field: 'beam_meterset' | 'beam_dose')
   return same ? groups.slice(0, 1).map((group) => ({ ...group, name: '' })) : groups
 }
 
+const INCONSISTENT = 'Inconsistent weights'
+
 /**
- * The part of the beam (0 to 1) delivered up to a control point, or undefined if the plan
- * does not give both cumulative meterset weights.
+ * The part of the beam (0 to 1) up to a control point, or undefined if the plan does not give
+ * both cumulative meterset weights. Weights start at 0 and end at the final weight.
  */
-export function deliveredFraction(beam: RtPlanBeam, controlPoint: RtPlanControlPoint | undefined) {
+export function cumulativeFraction(beam: RtPlanBeam, controlPoint: RtPlanControlPoint | undefined) {
   const weight = controlPoint?.cumulative_meterset_weight.value
   const final = beam.final_cumulative_meterset_weight.value
-  return typeof weight === 'number' && typeof final === 'number' && final > 0 ? weight / final : undefined
+  if (typeof weight !== 'number' || typeof final !== 'number' || final <= 0) return undefined
+  // Weights are written with a limited number of digits, so the last can be off by a bit.
+  const tolerance = 1e-6
+  const fraction = weight / final
+  if (fraction < -tolerance || fraction > 1 + tolerance) return INCONSISTENT
+  return Math.min(1, Math.max(0, fraction))
 }
 
-function metersetTexts(beam: RtPlanBeam, fraction: number | undefined) {
-  if (fraction === undefined) return ['-']
-  const texts = byFractionGroup(beam, 'beam_meterset').map(({ name, number }) => (
-    `${name}${typeof number.value === 'number' ? `${round(number.value * fraction)}${dosimeterUnit(beam)}` : '-'}`
-  ))
-  return texts.length > 0 ? texts : ['-']
+type Fraction = ReturnType<typeof cumulativeFraction>
+
+/** The part of the beam between two control points. It cannot be negative. */
+function fractionBetween(from: Fraction, to: Fraction): Fraction {
+  if (from === undefined || to === undefined) return undefined
+  if (typeof from !== 'number' || typeof to !== 'number' || to < from) return INCONSISTENT
+  return to - from
+}
+
+function calculatedParameter(name: string, fraction: Fraction, texts: (fraction: number) => string[]): Parameter {
+  if (fraction === INCONSISTENT) return { name, values: [INCONSISTENT], calculated: true, problem: true }
+  const values = typeof fraction === 'number' ? texts(fraction) : []
+  return { name, values: values.length > 0 ? values : ['-'], calculated: true }
+}
+
+/** Table top positions are relative to an unknown start if the first control point has none (DICOM PS3.3 C.8.8.14.6). */
+function tableUnit(beam: RtPlanBeam, field: 'table_top_vertical_position' | 'table_top_longitudinal_position' | 'table_top_lateral_position') {
+  const first = beam.control_points[0][field]
+  return typeof first.value === 'number' || first.unreadable ? ' mm' : ' mm (relative)'
 }
 
 /** The parameters of a control point: those looked at most, and the rest. */
 export function controlPointParameters(beam: RtPlanBeam, index: number): { main: Parameter[]; more: Parameter[] } {
   const point = beam.control_points[index]
-  const delivered = deliveredFraction(beam, point)
-  const next = deliveredFraction(beam, beam.control_points[index + 1])
-  const toNext = delivered !== undefined && next !== undefined ? next - delivered : undefined
+  const cumulative = cumulativeFraction(beam, point)
+  const toNext = fractionBetween(cumulative, cumulativeFraction(beam, beam.control_points[index + 1]))
+  const metersets = (fraction: number) => byFractionGroup(beam, 'beam_meterset').map(({ name, number }) => (
+    `${name}${typeof number.value === 'number' ? `${round(number.value * fraction)}${dosimeterUnit(beam)}` : '-'}`
+  ))
   const energyUnit = { PHOTON: ' MV', ELECTRON: ' MeV' }[beam.radiation_type ?? ''] ?? ''
   const isocenter = point.isocenter_position
   const couch = beam.has_gimbal ? 'Ring' : 'Couch'
-  const parameter = (name: string, number: RtPlanNumber, unit = ''): Parameter => ({ name, values: [numberText(number, unit)] })
+  const parameter = (name: string, number: RtPlanNumber, unit = ''): Parameter => ({ name, values: [valueText(number, unit)] })
   const jaws = point.devices.filter((device) => !mlcAxis(device.device_type))
 
   return {
@@ -86,27 +110,25 @@ export function controlPointParameters(beam: RtPlanBeam, index: number): { main:
       ] : []),
       parameter('Energy', point.nominal_beam_energy, energyUnit),
       parameter('Cumulative Weight', point.cumulative_meterset_weight),
-      { name: 'Cumulative Percent', values: [delivered === undefined ? '-' : `${round(delivered * 100)}%`], calculated: true },
-      { name: 'Cumulative Meterset', values: metersetTexts(beam, delivered), calculated: true },
-      { name: 'Meterset to Next', values: metersetTexts(beam, toNext), calculated: true },
+      calculatedParameter('Cumulative Percent', cumulative, (fraction) => [`${round(fraction * 100)}%`]),
+      calculatedParameter('Cumulative Meterset', cumulative, metersets),
+      calculatedParameter('Meterset to Next', toNext, metersets),
     ],
     more: [
       parameter('Dose Rate', point.dose_rate_set, beam.dosimeter_unit === 'MU' ? ' MU/min' : ''),
-      { name: 'Gantry Direction', values: [text(point.gantry_rotation_direction)] },
-      { name: 'Collimator Direction', values: [text(point.collimator_rotation_direction)] },
-      { name: `${couch} Direction`, values: [text(point.couch_rotation_direction)] },
+      { name: 'Gantry Direction', values: [valueText(point.gantry_rotation_direction)] },
+      { name: 'Collimator Direction', values: [valueText(point.collimator_rotation_direction)] },
+      { name: `${couch} Direction`, values: [valueText(point.couch_rotation_direction)] },
       parameter('Gantry Pitch', point.gantry_pitch_angle, '°'),
       parameter('Table Eccentric', point.table_top_eccentric_angle, '°'),
       parameter('Table Pitch', point.table_top_pitch_angle, '°'),
       parameter('Table Roll', point.table_top_roll_angle, '°'),
-      parameter('Table Vertical', point.table_top_vertical_position, ' mm'),
-      parameter('Table Longitudinal', point.table_top_longitudinal_position, ' mm'),
-      parameter('Table Lateral', point.table_top_lateral_position, ' mm'),
+      parameter('Table Vertical', point.table_top_vertical_position, tableUnit(beam, 'table_top_vertical_position')),
+      parameter('Table Longitudinal', point.table_top_longitudinal_position, tableUnit(beam, 'table_top_longitudinal_position')),
+      parameter('Table Lateral', point.table_top_lateral_position, tableUnit(beam, 'table_top_lateral_position')),
       {
         name: 'Isocenter',
-        values: [isocenter.unreadable || !isocenter.value
-          ? numberText({ ...isocenter, value: null })
-          : `${isocenter.value.join(', ')} mm${isocenter.inherited ? ' (inherited)' : ''}`],
+        values: [valueText({ ...isocenter, value: isocenter.value?.join(', ') }, ' mm')],
       },
       parameter('SSD', point.source_to_surface_distance, ' mm'),
       ...jaws.map((device) => ({
@@ -125,9 +147,9 @@ export function controlPointParameters(beam: RtPlanBeam, index: number): { main:
 
 /** The parameters that are the same for the whole beam: those looked at most, and the rest. */
 export function beamParameters(beam: RtPlanBeam, arc: string | undefined): { main: Parameter[]; more: Parameter[] } {
-  const parameter = (name: string, number: RtPlanNumber, unit = ''): Parameter => ({ name, values: [numberText(number, unit)] })
+  const parameter = (name: string, number: RtPlanNumber, unit = ''): Parameter => ({ name, values: [valueText(number, unit)] })
   const perGroup = (name: string, field: 'beam_meterset' | 'beam_dose', unit: string): Parameter => {
-    const values = byFractionGroup(beam, field).map((group) => `${group.name}${numberText(group.number, unit)}`)
+    const values = byFractionGroup(beam, field).map((group) => `${group.name}${valueText(group.number, unit)}`)
     return { name, values: values.length > 0 ? values : ['-'] }
   }
   const fluence = [beam.fluence_mode, beam.fluence_mode_id ? `(${beam.fluence_mode_id})` : undefined]

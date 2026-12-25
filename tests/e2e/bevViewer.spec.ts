@@ -12,6 +12,9 @@ function controlPoint(index: number, halfWidth: number): RtPlanControlPoint {
     gantry_angle: angle(0), collimator_angle: angle(0), couch_angle: angle(0),
     table_top_eccentric_angle: angle(), table_top_pitch_angle: angle(), table_top_roll_angle: angle(),
     gantry_pitch_angle: angle(), gimbal_pan_angle: angle(), gimbal_tilt_angle: angle(),
+    gantry_rotation_direction: { inherited: false, unreadable: false },
+    collimator_rotation_direction: { inherited: false, unreadable: false },
+    couch_rotation_direction: { inherited: false, unreadable: false },
     cumulative_meterset_weight: angle(), nominal_beam_energy: angle(), dose_rate_set: angle(),
     isocenter_position: { inherited: false, unreadable: false }, source_to_surface_distance: angle(),
     table_top_vertical_position: angle(), table_top_longitudinal_position: angle(), table_top_lateral_position: angle(),
@@ -168,7 +171,7 @@ const HEAD_FIRST: RtPlanBeam = { ...BEAM, patient_position: 'HFS', source_axis_d
 
 test('the direction of the beam follows the control point', async ({ page }) => {
   const point = (index: number, gantry: number, direction: string): RtPlanControlPoint => ({
-    ...controlPoint(index, 100), gantry_angle: angle(gantry), gantry_rotation_direction: direction,
+    ...controlPoint(index, 100), gantry_angle: angle(gantry), gantry_rotation_direction: { value: direction, inherited: false, unreadable: false },
   })
   await openBev(page, {
     supported: true, modality: 'RTPLAN', beams: [{
@@ -234,6 +237,20 @@ test('what the plan does not say about the direction is reported, not assumed', 
   await expect(figure).toHaveCount(0)
   await expect(page.getByTestId('beam-direction-problems')).toContainText('Gantry Angle cannot be read')
   await expect(page.getByText('field drawn unrotated', { exact: false })).toBeVisible()
+})
+
+test('weights that contradict each other are reported', async ({ page }) => {
+  const point = (index: number, weight: number) => ({ ...controlPoint(index, 100), cumulative_meterset_weight: angle(weight) })
+  await openBev(page, {
+    supported: true, modality: 'RTPLAN', beams: [{
+      ...HEAD_FIRST, dosimeter_unit: 'MU', final_cumulative_meterset_weight: angle(2),
+      metersets: [{ fraction_group_number: 1, beam_meterset: angle(200), beam_dose: angle() }],
+      control_points: [point(0, 1.5), point(1, 1)],
+    }],
+  })
+  const value = (name: string) => page.locator('dt', { hasText: new RegExp(`^${name}$`) }).locator('xpath=following-sibling::dd[1]')
+  await expect(value('Cumulative Percent')).toHaveText('75% (calculated)')
+  await expect(value('Meterset to Next')).toHaveText('Inconsistent weights')
 })
 
 test('parameters of the beam and control point are shown, with calculated metersets marked', async ({ page }) => {

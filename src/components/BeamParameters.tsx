@@ -3,12 +3,12 @@ import type { Parameter } from '../data/beamParameters'
 function ParameterList({ parameters }: { parameters: Parameter[] }) {
   return (
     <dl className="grid grid-cols-[130px_1fr] gap-x-3 gap-y-2">
-      {parameters.map(({ name, values, calculated }) => (
+      {parameters.map(({ name, values, calculated, problem }) => (
         <div key={name} className="contents">
           <dt className="text-slate-500">{name}</dt>
-          <dd className={`min-w-0 break-words ${calculated ? 'italic' : ''}`}>
+          <dd className={`min-w-0 break-words ${problem ? 'text-amber-700' : calculated ? 'italic' : ''}`}>
             {values.map((value, index) => (
-              <div key={index}>{calculated && value !== '-' ? `${value} (calculated)` : value}</div>
+              <div key={index}>{calculated && !problem && value !== '-' ? `${value} (calculated)` : value}</div>
             ))}
           </dd>
         </div>

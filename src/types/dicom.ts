@@ -145,11 +145,11 @@ export type RtPlanControlPoint = {
   table_top_longitudinal_position: RtPlanNumber
   table_top_lateral_position: RtPlanNumber
   gantry_angle: RtPlanNumber
-  gantry_rotation_direction?: string | null
+  gantry_rotation_direction: RtPlanValue<string>
   collimator_angle: RtPlanNumber
-  collimator_rotation_direction?: string | null
+  collimator_rotation_direction: RtPlanValue<string>
   couch_angle: RtPlanNumber
-  couch_rotation_direction?: string | null
+  couch_rotation_direction: RtPlanValue<string>
   table_top_eccentric_angle: RtPlanNumber
   table_top_pitch_angle: RtPlanNumber
   table_top_roll_angle: RtPlanNumber

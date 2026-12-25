@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { beamParameters, controlPointParameters, deliveredFraction, numberText } from '../src/data/beamParameters.ts'
+import { beamParameters, controlPointParameters, cumulativeFraction, valueText } from '../src/data/beamParameters.ts'
 
 const number = (value, inherited = false) => ({ value, inherited, unreadable: false })
 const none = number(null)
@@ -12,7 +12,7 @@ const point = (weight, others = {}) => ({
     'nominal_beam_energy', 'dose_rate_set', 'source_to_surface_distance', 'table_top_vertical_position',
     'table_top_longitudinal_position', 'table_top_lateral_position', 'gantry_angle', 'collimator_angle', 'couch_angle',
     'table_top_eccentric_angle', 'table_top_pitch_angle', 'table_top_roll_angle', 'gantry_pitch_angle',
-    'gimbal_pan_angle', 'gimbal_tilt_angle',
+    'gimbal_pan_angle', 'gimbal_tilt_angle', 'gantry_rotation_direction', 'collimator_rotation_direction', 'couch_rotation_direction',
   ].map((name) => [name, none])),
   ...others,
 })
@@ -43,11 +43,41 @@ test('nothing is calculated from weights that the plan does not give', () => {
     assert.deepEqual(metersets(plan, 1), [['-'], ['-'], ['-']])
   }
   const plan = beam([0, null, 2], [group(1, number(300))])
-  assert.equal(deliveredFraction(plan, plan.control_points[1]), undefined)
+  assert.equal(cumulativeFraction(plan, plan.control_points[1]), undefined)
   assert.deepEqual(metersets(plan, 0), [['0%'], ['0 MU'], ['-']])
   // The fraction does not need the meterset of the beam.
   assert.deepEqual(metersets(beam([0, 1], []), 1), [['50%'], ['-'], ['-']])
   assert.deepEqual(metersets(beam([0, 1], [group(1, unreadable)]), 1), [['50%'], ['-'], ['-']])
+})
+
+test('weights that contradict each other are reported, not calculated with', () => {
+  const problem = ['Inconsistent weights']
+  const backwards = beam([0, 1.5, 1, 1, 2], [group(1, number(300))])
+  assert.deepEqual(metersets(backwards, 1), [['75%'], ['225 MU'], problem])
+  assert.deepEqual(metersets(backwards, 2), [['50%'], ['150 MU'], ['0 MU']])
+  const outside = beam([-0.1, 1, 2.5], [group(1, number(300))])
+  assert.deepEqual(metersets(outside, 0), [problem, problem, problem])
+  assert.deepEqual(metersets(outside, 1), [['50%'], ['150 MU'], problem])
+  assert.deepEqual(metersets(outside, 2), [problem, problem, ['-']])
+  assert.ok(controlPointParameters(outside, 2).main.find(({ name }) => name === 'Cumulative Percent').problem)
+  // The last weight can differ from the final one by the rounding of its digits.
+  assert.deepEqual(metersets(beam([0, 2.0000001], [group(1, number(300))]), 1), [['100%'], ['300 MU'], ['-']])
+})
+
+test('table positions are relative if the first control point has none', () => {
+  const vertical = (...positions) => {
+    const plan = beam(positions.map(() => 0), [])
+    positions.forEach((position, index) => { plan.control_points[index].table_top_vertical_position = position })
+    plan.control_points.forEach((controlPoint) => { controlPoint.table_top_lateral_position = number(5) })
+    return positions.map((_, index) => {
+      const parameters = controlPointParameters(plan, index)
+      assert.deepEqual(values(parameters, 'Table Lateral'), ['5 mm'])
+      return values(parameters, 'Table Vertical')[0]
+    })
+  }
+  assert.deepEqual(vertical(none, number(10), number(10, true)), ['-', '10 mm (relative)', '10 mm (relative) (inherited)'])
+  assert.deepEqual(vertical(number(0), number(10)), ['0 mm', '10 mm'])
+  assert.deepEqual(vertical(unreadable, number(10)), ['Unreadable', '10 mm'])
 })
 
 test('fraction groups with different metersets are listed one by one', () => {
@@ -74,12 +104,15 @@ test('units come from the plan', () => {
 })
 
 test('missing, unreadable and inherited values are told apart', () => {
-  assert.equal(numberText(none, '°'), '-')
-  assert.equal(numberText(number(0), '°'), '0°')
-  assert.equal(numberText(number(5, true), '°'), '5° (inherited)')
-  assert.equal(numberText(unreadable, '°'), 'Unreadable')
-  assert.equal(numberText({ ...unreadable, inherited: true }), 'Unreadable (inherited)')
+  assert.equal(valueText(none, '°'), '-')
+  assert.equal(valueText(number(0), '°'), '0°')
+  assert.equal(valueText(number(5, true), '°'), '5° (inherited)')
+  assert.equal(valueText(unreadable, '°'), 'Unreadable')
+  assert.equal(valueText({ ...unreadable, inherited: true }), 'Unreadable (inherited)')
   const plan = beam([0], [])
+  Object.assign(plan.control_points[0], { gantry_rotation_direction: number('CW', true), couch_rotation_direction: number('NONE') })
+  const directions = controlPointParameters(plan, 0)
+  assert.deepEqual(['Gantry', 'Collimator', 'Couch'].map((name) => values(directions, `${name} Direction`)[0]), ['CW (inherited)', '-', 'NONE'])
   const isocenter = (isocenter_position) => {
     plan.control_points[0].isocenter_position = isocenter_position
     return values(controlPointParameters(plan, 0), 'Isocenter')[0]

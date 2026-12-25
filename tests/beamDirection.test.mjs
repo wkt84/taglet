@@ -12,7 +12,7 @@ function controlPoint({ gantry = 0, couch = 0, collimator = 0, direction = null,
   return {
     control_point_index: 0,
     gantry_angle: angle(gantry), couch_angle: angle(couch), collimator_angle: angle(collimator),
-    gantry_rotation_direction: direction,
+    gantry_rotation_direction: angle(direction),
     table_top_eccentric_angle: angle(null), table_top_pitch_angle: angle(null), table_top_roll_angle: angle(null),
     gantry_pitch_angle: angle(null), gimbal_pan_angle: angle(null), gimbal_tilt_angle: angle(null),
     devices: [{ device_type: 'X', positions: [-100, 100] }, { device_type: 'Y', positions: [-50, 50] }],

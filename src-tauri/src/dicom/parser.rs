@@ -4183,7 +4183,7 @@ fn beam_patient_position(obj: &InMemDicomObject, beam: &InMemDicomObject) -> Opt
 #[derive(Default)]
 struct Carried<T>(RtPlanValue<T>);
 
-impl<T: Copy> Carried<T> {
+impl<T: Clone> Carried<T> {
     fn next(&mut self, written: Written<T>) -> RtPlanValue<T> {
         match written {
             Written::Missing => self.0.inherited = self.0.value.is_some() || self.0.unreadable,
@@ -4206,19 +4206,17 @@ impl<T: Copy> Carried<T> {
     }
 }
 
-/// Keeps the text in effect, such as a rotation direction, while going through the control points.
-fn carry_text(carried: &mut Option<String>, item: &InMemDicomObject, tag: Tag) -> Option<String> {
-    if let Some(text) = filled_text(element_text(item, tag)) {
-        *carried = Some(text.to_uppercase());
-    }
-    carried.clone()
+/// A text such as a rotation direction, in upper case.
+fn read_keyword(obj: &InMemDicomObject, tag: Tag) -> Written<String> {
+    filled_text(element_text(obj, tag))
+        .map_or(Written::Missing, |text| Written::Value(text.to_uppercase()))
 }
 
 fn effective_control_points(items: &[InMemDicomObject]) -> Vec<RtPlanControlPoint> {
     let mut gantry_angle = Carried::default();
-    let mut gantry_rotation_direction = None;
-    let mut collimator_rotation_direction = None;
-    let mut couch_rotation_direction = None;
+    let mut gantry_rotation_direction = Carried::default();
+    let mut collimator_rotation_direction = Carried::default();
+    let mut couch_rotation_direction = Carried::default();
     let mut nominal_beam_energy = Carried::default();
     let mut dose_rate_set = Carried::default();
     let mut isocenter_position = Carried::default();
@@ -4263,21 +4261,14 @@ fn effective_control_points(items: &[InMemDicomObject]) -> Vec<RtPlanControlPoin
                 control_point_index,
                 nominal_index: get_i32(control_point, CONTROL_POINT_INDEX),
                 gantry_angle: gantry_angle.next(read_number(control_point, GANTRY_ANGLE)),
-                gantry_rotation_direction: carry_text(
-                    &mut gantry_rotation_direction,
-                    control_point,
-                    GANTRY_ROTATION_DIRECTION,
-                ),
-                collimator_rotation_direction: carry_text(
-                    &mut collimator_rotation_direction,
-                    control_point,
-                    COLLIMATOR_ROTATION_DIRECTION,
-                ),
-                couch_rotation_direction: carry_text(
-                    &mut couch_rotation_direction,
+                gantry_rotation_direction: gantry_rotation_direction
+                    .next(read_keyword(control_point, GANTRY_ROTATION_DIRECTION)),
+                collimator_rotation_direction: collimator_rotation_direction
+                    .next(read_keyword(control_point, COLLIMATOR_ROTATION_DIRECTION)),
+                couch_rotation_direction: couch_rotation_direction.next(read_keyword(
                     control_point,
                     PATIENT_SUPPORT_ROTATION_DIRECTION,
-                ),
+                )),
                 cumulative_meterset_weight: own_number(control_point, CUMULATIVE_METERSET_WEIGHT),
                 source_to_surface_distance: own_number(control_point, SOURCE_TO_SURFACE_DISTANCE),
                 nominal_beam_energy: nominal_beam_energy
@@ -9574,7 +9565,10 @@ mod tests {
         );
         assert_eq!(points[0].couch_angle, number(10.0, false));
         assert_eq!(points[2].couch_angle, number(10.0, true));
-        assert_eq!(points[2].gantry_rotation_direction.as_deref(), Some("CW"));
+        assert_eq!(
+            points[2].gantry_rotation_direction.value.as_deref(),
+            Some("CW")
+        );
         assert_eq!(points[2].collimator_angle, RtPlanNumber::default());
     }
 
@@ -9755,7 +9749,14 @@ mod tests {
         assert_eq!(first.table_top_vertical_position, RtPlanNumber::default());
         assert_eq!(second.nominal_beam_energy, number(6.0, true));
         assert_eq!(second.dose_rate_set, number(600.0, true));
-        assert_eq!(third.collimator_rotation_direction.as_deref(), Some("NONE"));
+        let direction = |inherited| RtPlanValue {
+            value: Some("NONE".to_string()),
+            inherited,
+            unreadable: false,
+        };
+        assert_eq!(first.collimator_rotation_direction, RtPlanValue::default());
+        assert_eq!(second.collimator_rotation_direction, direction(false));
+        assert_eq!(third.collimator_rotation_direction, direction(true));
         // These two are only valid for their own control point.
         assert_eq!(first.cumulative_meterset_weight, number(0.0, false));
         assert_eq!(second.cumulative_meterset_weight, RtPlanNumber::default());
