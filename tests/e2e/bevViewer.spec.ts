@@ -121,7 +121,7 @@ test('jaws and leaves that the plan does not give are reported, not guessed', as
   await openBev(page, {
     supported: true, modality: 'RTPLAN', beams: [
       { beam_index: 0, beam_number: 1, has_gimbal: false, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [-10, 0, 10] }],
-        control_points: [point([yJaw, mlc])] },
+        control_points: [point([yJaw, mlc]), { ...point([yJaw, mlc]), collimator_angle: angle(45) }] },
       { beam_index: 1, beam_number: 2, has_gimbal: false, devices: [{ device_type: 'MLCX', leaf_position_boundaries: [] }],
         control_points: [point([mlc])] },
     ],
@@ -134,6 +134,19 @@ test('jaws and leaves that the plan does not give are reported, not guessed', as
   await expect(svg.locator('line[data-jaw="Y"]')).toHaveCount(2)
   await expect(svg.locator('line[data-jaw="X"]')).toHaveCount(0)
   await expect(leaves).toHaveCount(4)
+  // At any collimator angle and zoom, nothing ends inside the view on the axis without jaws.
+  await page.locator('select').nth(1).selectOption('1')
+  for (let step = 0; step < 5; step += 1) await page.getByRole('button', { name: '-', exact: true }).click()
+  await expect(page.getByText('50%', { exact: true })).toBeVisible()
+  await expect(svg.locator('rect[fill="#38bdf82a"]')).toHaveCount(0)
+  const view = (await svg.boundingBox())!
+  for (const line of await svg.locator('line[data-jaw="Y"]').all()) {
+    const box = (await line.boundingBox())!
+    expect(box.x).toBeLessThan(view.x)
+    expect(box.x + box.width).toBeGreaterThan(view.x + view.width)
+    expect(box.y).toBeLessThan(view.y)
+    expect(box.y + box.height).toBeGreaterThan(view.y + view.height)
+  }
   await page.locator('select').nth(0).selectOption('1')
   await expect(page.getByText('Y jaw: not drawn', { exact: false })).toBeVisible()
   await expect(page.getByText('MLCX: not drawn', { exact: false })).toBeVisible()

@@ -41,8 +41,8 @@ export function jawPositions(controlPoint: RtPlanControlPoint, axis: 'X' | 'Y'):
 }
 
 /**
- * The boundaries of each leaf pair, or undefined if the plan does not give them for this many
- * leaves. They are never estimated: guessed leaves would look like the real aperture.
+ * The boundaries of each leaf pair, or undefined if the plan does not give them or its numbers
+ * of leaf pairs, positions and boundaries do not agree. They are never estimated: guessed leaves would look like the real aperture.
  */
 export function leafPairBoundaries(
   definition: RtPlanBeamLimitingDeviceDefinition | undefined,
@@ -51,6 +51,7 @@ export function leafPairBoundaries(
   const pairCount = device.positions.length / 2
   const boundaries = definition?.leaf_position_boundaries ?? []
   if (pairCount === 0 || !Number.isInteger(pairCount) || boundaries.length !== pairCount + 1) return undefined
+  if (typeof definition?.number_of_pairs === 'number' && definition.number_of_pairs !== pairCount) return undefined
   return Array.from({ length: pairCount }, (_, index) => [boundaries[index], boundaries[index + 1]])
 }
 

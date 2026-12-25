@@ -86,11 +86,9 @@ function BevCanvas({ beam, controlPoint, extent, view, onViewChange }: BevCanvas
   const labels = patientToView && orientationLabels(patientToView)
   const jawX = jawPositions(controlPoint, 'X')
   const jawY = jawPositions(controlPoint, 'Y')
-  // Without jaw positions the band runs across the whole view, and no edge is drawn on that axis.
-  const left = jawX ? pointsToSvg(jawX[0], extent, size) : 0
-  const right = jawX ? pointsToSvg(jawX[1], extent, size) : size
-  const top = jawY ? pointsToSvg(-jawY[1], extent, size) : 0
-  const bottom = jawY ? pointsToSvg(-jawY[0], extent, size) : size
+  // Long enough to leave the view at any collimator angle: an end inside it would look like an edge.
+  const lineStart = -10 * size
+  const lineEnd = 11 * size
   const mlcLeaves = mlcDevices.map((device) => (
     leafPairBoundaries(findDeviceDefinition(beam, device.device_type), device)
   ))
@@ -236,24 +234,24 @@ function BevCanvas({ beam, controlPoint, extent, view, onViewChange }: BevCanvas
               )
             })
           })}
-          {jawX || jawY ? (
+          {jawX && jawY ? (
             <rect
-              x={left}
-              y={top}
-              width={Math.max(1, right - left)}
-              height={Math.max(1, bottom - top)}
+              x={pointsToSvg(jawX[0], extent, size)}
+              y={pointsToSvg(-jawY[1], extent, size)}
+              width={Math.max(1, pointsToSvg(jawX[1], extent, size) - pointsToSvg(jawX[0], extent, size))}
+              height={Math.max(1, pointsToSvg(-jawY[0], extent, size) - pointsToSvg(-jawY[1], extent, size))}
               fill="#38bdf82a"
-              stroke={jawX && jawY ? '#38bdf8' : 'none'}
+              stroke="#38bdf8"
               strokeWidth="2"
             />
           ) : null}
           {jawX && !jawY ? jawX.map((value, index) => {
             const position = pointsToSvg(value, extent, size)
-            return <line key={index} data-jaw="X" x1={position} y1="0" x2={position} y2={size} stroke="#38bdf8" strokeWidth="2" />
+            return <line key={index} data-jaw="X" x1={position} y1={lineStart} x2={position} y2={lineEnd} stroke="#38bdf8" strokeWidth="2" />
           }) : null}
           {jawY && !jawX ? jawY.map((value, index) => {
             const position = pointsToSvg(-value, extent, size)
-            return <line key={index} data-jaw="Y" x1="0" y1={position} x2={size} y2={position} stroke="#38bdf8" strokeWidth="2" />
+            return <line key={index} data-jaw="Y" x1={lineStart} y1={position} x2={lineEnd} y2={position} stroke="#38bdf8" strokeWidth="2" />
           }) : null}
         </g>
         {collimatorAngle ? (

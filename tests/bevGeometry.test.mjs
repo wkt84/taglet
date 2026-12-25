@@ -34,6 +34,10 @@ test('leaf boundaries are used only when they match the number of leaves', () =>
   assert.equal(leafPairBoundaries(definition([-10, 0, 10]), device([-1, -2, 1])), undefined)
   assert.equal(leafPairBoundaries(definition([]), device([])), undefined)
   assert.equal(leafPairBoundaries(undefined, device([-1, 1])), undefined)
+  const withPairs = (number_of_pairs) => ({ ...definition([-10, 0, 10]), number_of_pairs })
+  assert.equal(leafPairBoundaries(withPairs(3), device([-1, -2, 1, 2])), undefined)
+  assert.equal(leafPairBoundaries(withPairs(2), device([-1, -2, 1, 2])).length, 2)
+  assert.equal(leafPairBoundaries(withPairs(null), device([-1, -2, 1, 2])).length, 2)
 })
 
 test('the field is the opening of the jaws and all MLC layers', () => {
