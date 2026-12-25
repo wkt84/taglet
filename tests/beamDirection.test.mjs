@@ -65,7 +65,8 @@ test('angles that are missing, unreadable or not supported are reported, not tak
   assert.deepEqual(problems({}), [])
   assert.deepEqual(problems({ gantry: null }), ['Gantry Angle is missing'])
   assert.deepEqual(problems({ couch_angle: unreadable }), ['Patient Support Angle cannot be read'])
-  assert.deepEqual(problems({ couch: null }, { has_gimbal: true }), ['Ring Angle (Patient Support Angle) is missing'])
+  assert.deepEqual(problems({ gimbal_pan_angle: angle(1) }, { has_gimbal: true }), ['Gimbal Tilt Angle is missing'])
+  assert.deepEqual(problems({ couch: null, gimbal_pan_angle: angle(0), gimbal_tilt_angle: angle(0) }, { has_gimbal: true }), ['Ring Angle (Patient Support Angle) is missing'])
   assert.deepEqual(problems({ table_top_pitch_angle: angle(360), gantry_pitch_angle: angle(0) }), [])
   assert.equal(problems({ table_top_pitch_angle: angle(1) }).length, 1)
   assert.equal(problems({ table_top_roll_angle: unreadable }).length, 1)
@@ -92,7 +93,7 @@ test('the beam in the room follows the gantry, and its field the collimator', ()
 
 test('the gimbal moves the beam away from the isocenter', () => {
   const end = (point) => {
-    const plan = beam([point], { has_gimbal: true })
+    const plan = beam([{ gimbal_pan_angle: angle(0), gimbal_tilt_angle: angle(0), ...point }], { has_gimbal: true })
     return roomScene(plan, plan.control_points[0]).axis[1]
   }
   // 960 mm x sin 3 degrees; to the left of a supine patient (+X), and to the feet (-Y).
@@ -104,7 +105,7 @@ test('the gimbal moves the beam away from the isocenter', () => {
 })
 
 test('the ring of OXRAY turns against the couch angle, which leaves the couch in place', () => {
-  const plan = beam([{ gantry: 90, couch: 20 }], { has_gimbal: true })
+  const plan = beam([{ gantry: 90, couch: 20, gimbal_pan_angle: angle(0), gimbal_tilt_angle: angle(0) }], { has_gimbal: true })
   const scene = roomScene(plan, plan.control_points[0])
   // The head is on the left and foot side of a supine patient.
   const turn = (20 * Math.PI) / 180
@@ -128,6 +129,14 @@ test('arcs go the way of the rotation direction', () => {
   assert.ok(middle([{ gantry: 10, direction: 'CW' }, { gantry: 350 }])[2] < -1)
   assert.ok(middle([{ gantry: 10, direction: 'CC' }, { gantry: 350 }])[2] > 1)
   assert.deepEqual(sourceArc(beam([{ gantry: 10 }, { gantry: 10 }])), {})
+  // The same angle again is a full turn, unless the direction is NONE.
+  for (const [direction, x] of [['CW', 1.05], ['CC', -1.05]]) {
+    const { path } = sourceArc(beam([{ gantry: 0, direction }, { gantry: 0, direction: 'NONE' }]))
+    near(path[(path.length - 1) / 4], [x, 0, 0])
+    near(path[(path.length - 1) / 2], [0, 0, -1.05])
+    near(path[path.length - 1], path[0])
+  }
+  assert.deepEqual(sourceArc(beam([{ gantry: 0, direction: 'NONE' }, { gantry: 0 }])), {})
   assert.deepEqual(sourceArc(beam([{ gantry: 10 }, { gantry: 200 }])), { problem: 'Arc not shown: Gantry Rotation Direction is missing' })
   assert.deepEqual(sourceArc(beam([{ gantry: 10, direction: 'CW' }, { gantry: null }])), {})
   // The couch turns under the arc, but the ring takes the source with it.
@@ -142,6 +151,8 @@ test('the text of an arc gives its ends and directions', () => {
   assert.equal(arcText(beam([{ gantry: 0, direction: 'CW' }, { gantry: 90, direction: 'CC' }, { gantry: 0 }])), '0° → 0° CW/CC')
   assert.equal(arcText(beam([{ gantry: 10 }, { gantry: 20 }])), '10° → 20°')
   assert.equal(arcText(beam([{ gantry: 10 }, { gantry: 10 }])), undefined)
+  assert.equal(arcText(beam([{ gantry: 0, direction: 'CW' }, { gantry: 0, direction: 'NONE' }])), '0° → 0° CW')
+  assert.equal(arcText(beam([{ gantry: 0, direction: 'NONE' }, { gantry: 0 }])), undefined)
 })
 
 test('signed angles', () => {

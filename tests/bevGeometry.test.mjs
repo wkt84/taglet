@@ -59,6 +59,13 @@ test('the field is the opening of the jaws and all MLC layers', () => {
     fieldBounds(...plan({ ...jaws, MLCX1: [-20, -20, 20, 20], MLCX2: [-30, -30, 10, 10] }, layers)),
     { x: [-20, 10], y: [-5, 10] },
   )
+  // Each layer is open, but on different sides of each row: nothing is open in both.
+  const sameRows = { MLCX1: [-10, 0, 10], MLCX2: [-10, 0, 10] }
+  assert.equal(fieldBounds(...plan({ ...jaws, MLCX1: [-10, 0, 0, 10], MLCX2: [0, -10, 10, 0] }, sameRows)), undefined)
+  assert.deepEqual(
+    fieldBounds(...plan({ ...jaws, MLCX1: [-10, 0, 0, 10], MLCX2: [-5, -10, 10, 0] }, sameRows)),
+    { x: [-5, 0], y: [-10, 0] },
+  )
   assert.equal(fieldBounds(...plan({ ...jaws, MLCX: [0, 0, 0, 0, 0, 0, 0, 0] })), undefined)
   assert.equal(fieldBounds(...plan({ Y: [-50, 50] }, {})), undefined)
   assert.equal(fieldBounds(...plan({ ...jaws, MLCX: [-5, -5, 5, 5] }, {})), undefined)

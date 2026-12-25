@@ -68,7 +68,7 @@ export function directionProblems(beam: RtPlanBeam, controlPoint: RtPlanControlP
     ['Gimbal Tilt Angle', controlPoint.gimbal_tilt_angle],
   ]
   for (const [name, number] of gimbal) {
-    problems.push(numberProblem(name, number, false)
+    problems.push(numberProblem(name, number, beam.has_gimbal)
       ?? (Math.abs(signedAngle(number.value ?? 0)) > GIMBAL_MAX_ANGLE
         ? `${name} is outside ±${GIMBAL_MAX_ANGLE}° (${number.value}°)` : undefined))
   }
@@ -124,42 +124,27 @@ export function orientationLabels(patientToView: Mat3) {
   }
 }
 
-type Step = { gantry: number; ring: number }
-
-/** The gantry (and ring) angles that a beam goes through, or why they are not known. */
-function gantrySteps(beam: RtPlanBeam): { steps: Step[]; directions: Set<string> } | { problem: string } | undefined {
-  const steps: Step[] = []
+/**
+ * The signed turn of the gantry after each control point but the last, or why it is not known.
+ * With a direction, the same angle again is a full turn (DICOM PS3.3 C.8.8.14.8).
+ */
+function gantryTurns(beam: RtPlanBeam): { turns: number[]; directions: string[] } | { problem: string } | undefined {
+  const angles = beam.control_points.map((controlPoint) => controlPoint.gantry_angle.value)
+  if (!angles.every((angle) => typeof angle === 'number')) return undefined
   const directions = new Set<string>()
-  let previous: RtPlanControlPoint | undefined
-  for (const controlPoint of beam.control_points) {
-    const gantry = controlPoint.gantry_angle.value
-    const couch = controlPoint.couch_angle.value
-    if (typeof gantry !== 'number' || typeof couch !== 'number') return undefined
-    const ring = beam.has_gimbal ? -couch : 0
-    if (!previous) {
-      steps.push({ gantry, ring })
-      previous = controlPoint
-      continue
-    }
-    const last = steps[steps.length - 1]
-    const clockwise = (((gantry - last.gantry) % 360) + 360) % 360
-    let turn = 0
-    if (clockwise > 1e-6 && clockwise < 360 - 1e-6) {
-      const direction = previous.gantry_rotation_direction
-      if (direction === 'CW') turn = clockwise
-      else if (direction === 'CC') turn = clockwise - 360
-      else return { problem: 'Gantry Rotation Direction is missing' }
-      directions.add(direction)
-    }
-    // The ring only turns by up to 60 degrees to each side, so it takes the shorter way.
-    const ringTurn = signedAngle(ring - last.ring)
-    const count = Math.max(1, Math.ceil(Math.max(Math.abs(turn), Math.abs(ringTurn)) / 3))
-    for (let index = 1; index <= count; index += 1) {
-      steps.push({ gantry: last.gantry + (turn * index) / count, ring: last.ring + (ringTurn * index) / count })
-    }
-    previous = controlPoint
+  const turns: number[] = []
+  for (let index = 1; index < angles.length; index += 1) {
+    const difference = (((angles[index]! - angles[index - 1]!) % 360) + 360) % 360
+    const same = difference < 1e-6 || difference > 360 - 1e-6
+    const clockwise = same ? 360 : difference
+    const direction = beam.control_points[index - 1].gantry_rotation_direction
+    if (direction === 'CW') turns.push(clockwise)
+    else if (direction === 'CC') turns.push(same ? -360 : clockwise - 360)
+    else if (same) turns.push(0)
+    else return { problem: 'Gantry Rotation Direction is missing' }
+    if (turns[turns.length - 1] !== 0) directions.add(direction!)
   }
-  return { steps, directions }
+  return { turns, directions: [...directions] }
 }
 
 const ARC_RADIUS = 1.05
@@ -167,25 +152,41 @@ const RING_ARC_RADIUS = 1.25
 
 /** The way of the source around the isocenter in the room, for beams that move. */
 export function sourceArc(beam: RtPlanBeam): { path?: Vec3[]; problem?: string } {
-  const result = gantrySteps(beam)
-  if (!result) return {}
+  const rings = beam.control_points.map((controlPoint) => (
+    beam.has_gimbal && typeof controlPoint.couch_angle.value === 'number' ? -controlPoint.couch_angle.value : 0
+  ))
+  const result = gantryTurns(beam)
+  if (!result || beam.control_points.some((controlPoint) => typeof controlPoint.couch_angle.value !== 'number')) return {}
   if ('problem' in result) return { problem: `Arc not shown: ${result.problem}` }
-  const { steps } = result
-  const moves = steps.some((step) => Math.abs(step.gantry - steps[0].gantry) > 1e-6 || Math.abs(step.ring - steps[0].ring) > 1e-6)
-  if (!moves) return {}
   const radius = beam.has_gimbal ? RING_ARC_RADIUS : ARC_RADIUS
-  return {
-    path: steps.map((step) => apply(multiply(rotationZ(step.ring), rotationY(step.gantry)), [0, 0, radius])),
-  }
+  let gantry = beam.control_points[0]?.gantry_angle.value ?? 0
+  let ring = rings[0] ?? 0
+  const point = (gantryAngle: number, ringAngle: number) => (
+    apply(multiply(rotationZ(ringAngle), rotationY(gantryAngle)), [0, 0, radius])
+  )
+  const path = [point(gantry, ring)]
+  let moves = false
+  result.turns.forEach((turn, segment) => {
+    // The ring only turns by up to 60 degrees to each side, so it takes the shorter way.
+    const ringTurn = signedAngle(rings[segment + 1] - ring)
+    if (turn !== 0 || Math.abs(ringTurn) > 1e-6) moves = true
+    const count = Math.max(1, Math.ceil(Math.max(Math.abs(turn), Math.abs(ringTurn)) / 3))
+    for (let index = 1; index <= count; index += 1) {
+      path.push(point(gantry + (turn * index) / count, ring + (ringTurn * index) / count))
+    }
+    gantry += turn
+    ring += ringTurn
+  })
+  return moves ? { path } : {}
 }
 
 /** The gantry angles of an arc, e.g. "181° → 179° CW". */
 export function arcText(beam: RtPlanBeam) {
+  const result = gantryTurns(beam)
+  if (!result || ('turns' in result && result.turns.every((turn) => turn === 0))) return undefined
   const angles = beam.control_points.map((controlPoint) => controlPoint.gantry_angle.value)
-  if (angles.some((angle) => typeof angle !== 'number') || new Set(angles).size < 2) return undefined
-  const result = gantrySteps(beam)
-  const directions = result && 'directions' in result ? [...result.directions] : []
-  return `${angles[0]}° → ${angles[angles.length - 1]}°${directions.length > 0 ? ` ${directions.join('/')}` : ''}`
+  const directions = 'directions' in result ? ` ${result.directions.join('/')}` : ''
+  return `${angles[0]}° → ${angles[angles.length - 1]}°${directions}`
 }
 
 const box = (name: string, color: string, min: Vec3, max: Vec3, place?: Placement): Part => (
