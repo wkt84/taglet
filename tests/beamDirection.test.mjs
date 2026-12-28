@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  arcText, directionProblems, orientationLabels, patientPositionProblem, patientToBev, roomCamera, roomScene, signedAngle, sourceArc,
+  arcText, directionProblems, orientationLabels, patientPositionProblem, patientToBev, possibleOxrayNotice, roomCamera, roomScene, signedAngle, sourceArc,
 } from '../src/data/beamDirection.ts'
 import { apply, visibleFaces } from '../src/data/scene3d.ts'
 
@@ -166,4 +166,18 @@ test('the camera starts at the foot end of the couch, and faces come from back t
   const box = (name, y) => ({ kind: 'box', name, color: '#ffffff', min: [0, y, 0], max: [1, y + 1, 1] })
   const faces = visibleFaces([box('front', 0), box('back', 5)], roomCamera({ yaw: 0, pitch: 0 }))
   assert.deepEqual(faces.map((face) => face.name), ['back', 'front'])
+})
+
+test('a machine named OXRAY without gimbal angles gets a notice, but stays a conventional linac', () => {
+  const named = (machine_name, has_gimbal = false) => beam([{ couch: 20 }], { machine_name, has_gimbal })
+  assert.match(possibleOxrayNotice(named('OXRAY'), true), /machine name: OXRAY.*Drawn as a conventional linac/)
+  // Without a figure, nothing is said about how it is drawn.
+  assert.match(possibleOxrayNotice(named('OXRAY'), false), /machine name: OXRAY.*no gimbal angles\.$/)
+  assert.ok(possibleOxrayNotice(named('Room2_oxray'), true))
+  assert.equal(possibleOxrayNotice(named('OXRAY', true), true), undefined)
+  assert.equal(possibleOxrayNotice(named('LINAC'), true), undefined)
+  assert.equal(possibleOxrayNotice(named(null), true), undefined)
+  const plan = named('OXRAY')
+  const names = roomScene(plan, plan.control_points[0]).parts.map((part) => part.name)
+  assert.ok(names.includes('stand') && !names.includes('ring'))
 })

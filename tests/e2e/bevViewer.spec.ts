@@ -284,3 +284,25 @@ test('parameters of the beam and control point are shown, with calculated meters
   await expect(value('Control Point Parameters', 'Isocenter')).toBeVisible()
   await expect(value('Control Point Parameters', 'Meterset to Next')).toHaveText('-')
 })
+
+test('a machine named OXRAY without gimbal angles is reported above the figure', async ({ page }) => {
+  const named = (beam: Partial<RtPlanBeam>): RtPlanBeam => ({ ...HEAD_FIRST, machine_name: 'OXRAY', control_points: [controlPoint(0, 100)], ...beam })
+  const gimbal = { ...controlPoint(0, 100), gimbal_pan_angle: angle(0), gimbal_tilt_angle: angle(0) }
+  await openBev(page, {
+    supported: true, modality: 'RTPLAN',
+    beams: [named({ control_points: [controlPoint(0, 100), { ...controlPoint(1, 100), gantry_angle: angle() }] }), named({ beam_index: 1, beam_number: 2, has_gimbal: true, control_points: [gimbal] })],
+  })
+  const figure = page.getByRole('group', { name: 'Beam direction' })
+  const notice = page.getByText('Possibly an OXRAY beam (machine name: OXRAY)', { exact: false })
+  await expect(notice).toBeInViewport({ ratio: 1 })
+  await expect(notice).toContainText('Drawn as a conventional linac')
+  await expect(figure.locator('[data-part="stand"]').first()).toBeVisible()
+  // It is about the beam, so it stays when the control point has no figure.
+  await page.locator('select').nth(1).selectOption('1')
+  await expect(page.getByTestId('beam-direction-problems')).toBeVisible()
+  await expect(notice).toBeInViewport({ ratio: 1 })
+  await expect(notice).not.toContainText('Drawn as')
+  await page.locator('select').nth(0).selectOption('1')
+  await expect(notice).toHaveCount(0)
+  await expect(figure.locator('[data-part="ring"]').first()).toBeVisible()
+})

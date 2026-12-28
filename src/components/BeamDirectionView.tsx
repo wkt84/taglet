@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { directionProblems, patientPositionProblem, roomCamera, roomScene, sourceArc } from '../data/beamDirection'
+import { directionProblems, patientPositionProblem, possibleOxrayNotice, roomCamera, roomScene, sourceArc } from '../data/beamDirection'
 import { apply, visibleFaces } from '../data/scene3d'
 import type { Face, Vec3 } from '../data/scene3d'
 import type { RtPlanBeam, RtPlanControlPoint } from '../types/dicom'
@@ -59,13 +59,21 @@ export default function BeamDirectionView({ beam, controlPoint }: Props) {
     [beam, controlPoint, problems],
   )
 
+  const oxrayText = possibleOxrayNotice(beam, scene !== undefined)
+  const oxrayNotice = oxrayText ? (
+    <div className="mb-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800">{oxrayText}</div>
+  ) : null
+
   if (!scene) {
     return (
-      <div className="rounded bg-slate-900 p-3 text-xs text-amber-200" data-testid="beam-direction-problems">
-        <div className="font-medium">The beam direction cannot be shown.</div>
-        <ul className="mt-1 list-inside list-disc">
-          {problems.map((problem) => <li key={problem}>{problem}</li>)}
-        </ul>
+      <div>
+        {oxrayNotice}
+        <div className="rounded bg-slate-900 p-3 text-xs text-amber-200" data-testid="beam-direction-problems">
+          <div className="font-medium">The beam direction cannot be shown.</div>
+          <ul className="mt-1 list-inside list-disc">
+            {problems.map((problem) => <li key={problem}>{problem}</li>)}
+          </ul>
+        </div>
       </div>
     )
   }
@@ -97,6 +105,7 @@ export default function BeamDirectionView({ beam, controlPoint }: Props) {
 
   return (
     <div>
+      {oxrayNotice}
       <svg
         className="h-60 w-full touch-none select-none rounded bg-slate-900"
         style={{ cursor: 'grab' }}

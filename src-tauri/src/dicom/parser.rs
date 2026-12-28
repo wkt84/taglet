@@ -6654,6 +6654,58 @@ mod tests {
         assert!(contains(&edited.unwrap(), b"Suzuki^Hanako"));
     }
 
+    /// Implicit VR files do not store the VR of a private creator. It has to read as LO,
+    /// since private elements are named only by creators with that VR.
+    #[test]
+    fn private_creators_of_implicit_vr_files_read_as_lo() {
+        let item = [
+            implicit_element(0x30FF, 0x0010, b"HITACHI"),
+            implicit_element(0x30FF, 0x1000, b"0"),
+        ]
+        .concat();
+        let dataset = [
+            implicit_uid(0x0008, 0x0016, RTSTRUCT_SOP_CLASS),
+            implicit_uid(0x0008, 0x0018, "1.2.3.4"),
+            implicit_defined_sequence(0x300A, 0x0111, &[item]),
+            implicit_element(0x4001, 0x0010, b"RAYSEARCHLABS 2.0"),
+            implicit_element(0x4001, 0x1012, b"MACHINE"),
+        ]
+        .concat();
+        let path = temp_path("implicit-private-creator.dcm");
+        write_part10_with(&path, uids::IMPLICIT_VR_LITTLE_ENDIAN, &dataset);
+        let opened = [open_nodes, open_nodes_from_object].map(|open| open(path.to_str().unwrap()));
+        std::fs::remove_file(&path).ok();
+
+        fn private_vrs(nodes: &[DicomNode]) -> Vec<(String, String)> {
+            nodes
+                .iter()
+                .flat_map(|node| match node {
+                    DicomNode::Element { tag, vr, .. }
+                        if tag.starts_with("(30FF") || tag.starts_with("(4001") =>
+                    {
+                        vec![(tag.clone(), vr.clone())]
+                    }
+                    DicomNode::Sequence { items, .. } => {
+                        items.iter().flat_map(|item| private_vrs(item)).collect()
+                    }
+                    _ => vec![],
+                })
+                .collect()
+        }
+        for content in opened {
+            assert_eq!(
+                private_vrs(&content.unwrap().nodes),
+                [
+                    ("(30FF,0010)", "LO"),
+                    ("(30FF,1000)", "UN"),
+                    ("(4001,0010)", "LO"),
+                    ("(4001,1012)", "UN"),
+                ]
+                .map(|(tag, vr)| (tag.to_string(), vr.to_string()))
+            );
+        }
+    }
+
     /// Files that dicom-rs writes as Implicit VR, with private elements and nested
     /// sequences, are indexed the way dicom-rs reads them.
     #[test]
