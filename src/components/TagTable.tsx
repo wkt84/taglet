@@ -12,7 +12,7 @@ import TagRow from './TagRow'
 import ValueCell from './ValueCell'
 import type { DicomElement, DicomNode, TableDicomRow } from '../types/dicom'
 import { findTagOccurrences } from '../data/batchEdit'
-import { canBatchEdit } from '../data/privateTags'
+import { canBatchEdit, knownPrivateElement } from '../data/privateTags'
 import { valuePreview } from '../data/valuePreview'
 
 const SEARCH_DEBOUNCE_MS = 150
@@ -524,7 +524,15 @@ function toDatasetRows(
   return nodes.map((node, index) => {
     const rowId = `${node.path.join('/')}:${index}`
     if (node.kind === 'Element') {
-      return { ...node, rowId, depth, itemIndex }
+      const known = knownPrivateElement(node.tag, nodes)
+      return {
+        ...node,
+        ...(known ? { description: `[Private] ${known.name}` } : {}),
+        ...(known && node.vr === 'UN' ? { inferred_vr: `${known.vr}?` } : {}),
+        rowId,
+        depth,
+        itemIndex,
+      }
     }
 
     return {

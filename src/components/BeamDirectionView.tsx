@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { directionProblems, patientPositionProblem, roomCamera, roomScene, sourceArc } from '../data/beamDirection'
+import { directionProblems, patientPositionProblem, possibleOxrayNotice, roomCamera, roomScene, sourceArc } from '../data/beamDirection'
 import { apply, visibleFaces } from '../data/scene3d'
 import type { Face, Vec3 } from '../data/scene3d'
 import type { RtPlanBeam, RtPlanControlPoint } from '../types/dicom'
@@ -95,8 +95,13 @@ export default function BeamDirectionView({ beam, controlPoint }: Props) {
   const arcHead = arcEnd && arcTail && arrowHead(arcTail, arcEnd, 11)
   const notices = [patientPositionProblem(beam), arc.problem].filter((notice) => notice !== undefined)
 
+  const oxrayNotice = possibleOxrayNotice(beam)
+
   return (
     <div>
+      {oxrayNotice ? (
+        <div className="mb-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800">{oxrayNotice}</div>
+      ) : null}
       <svg
         className="h-60 w-full touch-none select-none rounded bg-slate-900"
         style={{ cursor: 'grab' }}
