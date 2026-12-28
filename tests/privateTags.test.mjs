@@ -27,6 +27,8 @@ test('elements without a known creator in the same item are not named', () => {
   assert.deepEqual(names([element('(30FF,0010)', ''), element('(30FF,1000)')]), [undefined, undefined])
   assert.deepEqual(names([element('(4001,0010)', 'HITACHI'), element('(4001,1012)')]), [undefined, undefined])
   assert.deepEqual(names([element('(4001,0010)', 'RAYSEARCHLABS 1.0'), element('(4001,1012)')]), [undefined, undefined])
+  // A creator is LO.
+  for (const vr of ['SH', 'UN']) assert.deepEqual(names([element('(30FF,0010)', 'HITACHI', vr), element('(30FF,1000)')]), [undefined, undefined])
   // Standard tags never are.
   assert.deepEqual(names([element('(300A,0010)', 'HITACHI'), element('(300A,1000)')]), [undefined, undefined])
 })

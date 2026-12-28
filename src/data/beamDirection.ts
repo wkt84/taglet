@@ -80,11 +80,14 @@ export function patientPositionProblem(beam: RtPlanBeam) {
   return PATIENT_TO_COUCH[beam.patient_position] ? undefined : `Patient Position ${beam.patient_position} is not supported`
 }
 
-/** The gimbal angles tell OXRAY from other machines. The name is chosen by the site, so it is only a hint. */
-export function possibleOxrayNotice(beam: RtPlanBeam) {
+/**
+ * The gimbal angles tell OXRAY from other machines. The name is chosen by the site, so it is only
+ * a hint. `drawn` is whether the figure is there for the notice to explain.
+ */
+export function possibleOxrayNotice(beam: RtPlanBeam, drawn: boolean) {
   if (beam.has_gimbal || !/oxray/i.test(beam.machine_name ?? '')) return undefined
-  return `Possibly an OXRAY beam (machine name: ${beam.machine_name}), but the plan has no gimbal angles. `
-    + 'Drawn as a conventional linac: the couch turns instead of the ring.'
+  return `Possibly an OXRAY beam (machine name: ${beam.machine_name}), but the plan has no gimbal angles.`
+    + (drawn ? ' Drawn as a conventional linac: the couch turns instead of the ring.' : '')
 }
 
 /** Head to gantry. A positive pan moves the beam to +X of the gantry, a positive tilt to -Y. */

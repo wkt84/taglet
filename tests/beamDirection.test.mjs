@@ -170,11 +170,13 @@ test('the camera starts at the foot end of the couch, and faces come from back t
 
 test('a machine named OXRAY without gimbal angles gets a notice, but stays a conventional linac', () => {
   const named = (machine_name, has_gimbal = false) => beam([{ couch: 20 }], { machine_name, has_gimbal })
-  assert.match(possibleOxrayNotice(named('OXRAY')), /machine name: OXRAY/)
-  assert.ok(possibleOxrayNotice(named('Room2_oxray')))
-  assert.equal(possibleOxrayNotice(named('OXRAY', true)), undefined)
-  assert.equal(possibleOxrayNotice(named('LINAC')), undefined)
-  assert.equal(possibleOxrayNotice(named(null)), undefined)
+  assert.match(possibleOxrayNotice(named('OXRAY'), true), /machine name: OXRAY.*Drawn as a conventional linac/)
+  // Without a figure, nothing is said about how it is drawn.
+  assert.match(possibleOxrayNotice(named('OXRAY'), false), /machine name: OXRAY.*no gimbal angles\.$/)
+  assert.ok(possibleOxrayNotice(named('Room2_oxray'), true))
+  assert.equal(possibleOxrayNotice(named('OXRAY', true), true), undefined)
+  assert.equal(possibleOxrayNotice(named('LINAC'), true), undefined)
+  assert.equal(possibleOxrayNotice(named(null), true), undefined)
   const plan = named('OXRAY')
   const names = roomScene(plan, plan.control_points[0]).parts.map((part) => part.name)
   assert.ok(names.includes('stand') && !names.includes('ring'))

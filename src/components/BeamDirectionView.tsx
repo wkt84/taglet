@@ -59,13 +59,21 @@ export default function BeamDirectionView({ beam, controlPoint }: Props) {
     [beam, controlPoint, problems],
   )
 
+  const oxrayText = possibleOxrayNotice(beam, scene !== undefined)
+  const oxrayNotice = oxrayText ? (
+    <div className="mb-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800">{oxrayText}</div>
+  ) : null
+
   if (!scene) {
     return (
-      <div className="rounded bg-slate-900 p-3 text-xs text-amber-200" data-testid="beam-direction-problems">
-        <div className="font-medium">The beam direction cannot be shown.</div>
-        <ul className="mt-1 list-inside list-disc">
-          {problems.map((problem) => <li key={problem}>{problem}</li>)}
-        </ul>
+      <div>
+        {oxrayNotice}
+        <div className="rounded bg-slate-900 p-3 text-xs text-amber-200" data-testid="beam-direction-problems">
+          <div className="font-medium">The beam direction cannot be shown.</div>
+          <ul className="mt-1 list-inside list-disc">
+            {problems.map((problem) => <li key={problem}>{problem}</li>)}
+          </ul>
+        </div>
       </div>
     )
   }
@@ -95,13 +103,9 @@ export default function BeamDirectionView({ beam, controlPoint }: Props) {
   const arcHead = arcEnd && arcTail && arrowHead(arcTail, arcEnd, 11)
   const notices = [patientPositionProblem(beam), arc.problem].filter((notice) => notice !== undefined)
 
-  const oxrayNotice = possibleOxrayNotice(beam)
-
   return (
     <div>
-      {oxrayNotice ? (
-        <div className="mb-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800">{oxrayNotice}</div>
-      ) : null}
+      {oxrayNotice}
       <svg
         className="h-60 w-full touch-none select-none rounded bg-slate-900"
         style={{ cursor: 'grab' }}
