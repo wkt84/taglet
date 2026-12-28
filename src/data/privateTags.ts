@@ -1,3 +1,4 @@
+import { PRIVATE_DICTIONARY } from './privateDictionary.ts'
 import type { DicomElement, DicomNode } from '../types/dicom'
 
 export function isPrivateTag(tag: string) {
@@ -9,20 +10,20 @@ export function canBatchEdit(element: DicomElement) {
   return element.editable && !isPrivateTag(element.tag)
 }
 
-/** Known private elements by group, private creator and the last two digits of the element. */
-const PRIVATE_NAMES: Record<string, { name: string; vr: string } | undefined> = {
-  '30FF|HITACHI|00': { name: 'GimbalPanAngle', vr: 'DS' },
-  '30FF|HITACHI|01': { name: 'GimbalTiltAngle', vr: 'DS' },
-}
-
 /**
- * The name and VR of a private element, if the private creator that reserves its block in
- * the same data set or item is known.
+ * Looks up the name and VR of the private elements among the nodes of one data set or item.
+ * Only the private creator in the same data set or item tells what a private element is.
  */
-export function knownPrivateElement(tag: string, siblings: DicomNode[]) {
-  const [, group, block, element] = /^\((\w{4}),(\w{2})(\w{2})\)$/.exec(tag.toUpperCase()) ?? []
-  if (!group || block === '00' || !isPrivateTag(tag)) return undefined
-  const creator = siblings.find((node) => node.tag.toUpperCase() === `(${group},00${block})`)
-  if (creator?.kind !== 'Element') return undefined
-  return PRIVATE_NAMES[`${group}|${creator.value.trim().toUpperCase()}|${element}`]
+export function privateElementLookup(nodes: DicomNode[]) {
+  let creators: Map<string, string> | undefined
+  return (tag: string) => {
+    const [, group, block, element] = /^\(([0-9A-F]{4}),([1-9A-F][0-9A-F])([0-9A-F]{2})\)$/i.exec(tag) ?? []
+    if (!group || !isPrivateTag(tag)) return undefined
+    creators ??= new Map(nodes.flatMap((node): [string, string][] => (
+      node.kind === 'Element' && isPrivateTag(node.tag) ? [[node.tag.toUpperCase(), node.value.trim().toUpperCase()]] : []
+    )))
+    const creator = creators.get(`(${group},00${block})`.toUpperCase())
+    const known = creator && PRIVATE_DICTIONARY[`${group.toUpperCase()}|${creator}`]?.[element.toUpperCase()]
+    return known ? { name: known[0], vr: known[1] } : undefined
+  }
 }

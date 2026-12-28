@@ -12,7 +12,7 @@ import TagRow from './TagRow'
 import ValueCell from './ValueCell'
 import type { DicomElement, DicomNode, TableDicomRow } from '../types/dicom'
 import { findTagOccurrences } from '../data/batchEdit'
-import { canBatchEdit, knownPrivateElement } from '../data/privateTags'
+import { canBatchEdit, privateElementLookup } from '../data/privateTags'
 import { valuePreview } from '../data/valuePreview'
 
 const SEARCH_DEBOUNCE_MS = 150
@@ -152,7 +152,7 @@ export default function TagTable({ fileMeta, nodes, filePath, documentId, select
             className="font-mono text-xs"
             title={
               row.original.kind === 'Element' && row.original.inferred_vr
-                ? `Stored VR: ${row.original.vr}. Inferred from printable private value.`
+                ? `Stored VR: ${row.original.vr}. Inferred from ${row.original.description === '[Private]' ? 'printable private value' : 'the private creator'}.`
                 : undefined
             }
           >
@@ -521,13 +521,16 @@ function toDatasetRows(
   depth = 0,
   itemIndex?: number,
 ): TableDicomRow[] {
+  const privateElement = privateElementLookup(nodes)
   return nodes.map((node, index) => {
     const rowId = `${node.path.join('/')}:${index}`
+    // Taken from the creator every time, so that the name follows edits of the creator.
+    const known = privateElement(node.tag)
+    const description = known ? `[Private] ${known.name}` : node.description
     if (node.kind === 'Element') {
-      const known = knownPrivateElement(node.tag, nodes)
       return {
         ...node,
-        ...(known ? { description: `[Private] ${known.name}` } : {}),
+        description,
         ...(known && node.vr === 'UN' ? { inferred_vr: `${known.vr}?` } : {}),
         rowId,
         depth,
@@ -537,6 +540,7 @@ function toDatasetRows(
 
     return {
       ...node,
+      description,
       rowId,
       depth,
       itemIndex,
@@ -547,7 +551,7 @@ function toDatasetRows(
         return {
           kind: 'Item',
           tag: `Item #${sequenceItemIndex + 1}`,
-          description: `${node.description} item ${sequenceItemIndex + 1}`,
+          description: `${description} item ${sequenceItemIndex + 1}`,
           length: item.length,
           path: itemPath,
           rowId: itemRowId,

@@ -117,9 +117,9 @@ Private タグ（Private Creator を含む奇数グループ）は一括変更�
 
 ### Private タグ
 
-Private タグの Description は `[Private]` と表示します。読み込み時に Sequence と認識されたものは、通常の Sequence と同じように展開できます。メーカー固有の辞書や、`UN` の内容から Sequence を推定する機能はありません。
+Private タグの Description は `[Private]` と表示します。同じデータセットまたは同じ Sequence Item の Private Creator が `HITACHI`（OXRAY のジンバル）か `RAYSEARCHLABS 2.0`（RayStation）で、RayStation v2025 の DICOM Conformance Statement に載っている要素は、`[Private] GimbalPanAngle` のように名前も表示します。読み込み時に Sequence と認識されたものは、通常の Sequence と同じように展開できます。ほかのメーカーの辞書や、`UN` の内容から Sequence を推定する機能はありません。
 
-Private の `UN` がバイト配列で、末尾の空白・NULLを除いて 1〜10,240 バイトの印字可能 ASCII のみなら、文字列として表示します。改行・タブ・途中の NULL・非 ASCII 文字を含む値はこの文字列表示の対象外です。値の形から `CS?`・`SH?`・`LO?`・`LT?` を参考表示しますが、元の VR は `UN` のままで編集不可です。表示用の文字列で保存データを置き換えません。`LT?` は長さが 64 バイトを超え、複数値の区切りであるバックスラッシュを含まない場合の推定です。
+Private の `UN` がバイト配列で、末尾の空白・NULLを除いて 1〜10,240 バイトの印字可能 ASCII のみなら、文字列として表示します。改行・タブ・途中の NULL・非 ASCII 文字を含む値はこの文字列表示の対象外です。値の形から `CS?`・`SH?`・`LO?`・`LT?` を参考表示しますが（名前を表示する要素では、値の形によらず `DS?` のように辞書の VR を出します）、元の VR は `UN` のままで編集不可です。表示用の文字列で保存データを置き換えません。`LT?` は長さが 64 バイトを超え、複数値の区切りであるバックスラッシュを含まない場合の推定です。
 
 保存前に Private Creator の整合性を確認します。追加・編集する Private 要素には、同じデータセットまたは同じ Sequence Item 内の、対応するグループ・ブロックの有効な `LO` Creator が必要です。対応する要素（Private Sequence を含む）を残したまま、その Creator を変更・空にする・削除する操作は保存できません。Creator を削除する場合は、そのブロックの要素も削除してください。親データセットや別 Item の Creator は使いません。
 
@@ -163,6 +163,7 @@ RT Plan の Beam's Eye View を表示します。
 - collimator angle
 - 照射方向（治療室の図、arc の範囲と回転方向、BEV での患者の向き）
 - OXRAY の Ring の角度とジンバルの Pan / Tilt（RayStation の private tag）
+- OXRAY の可能性の注意（ジンバルの private tag がなく、Treatment Machine Name に `OXRAY` を含むビーム。通常のリニアックとして描いたままにします）
 - ビームとコントロールポイントのパラメータ（エネルギー、Beam Meterset、Cumulative Meterset Weight、SAD / SSD、アイソセンターなど）
 - 累積の割合と meterset、次のコントロールポイントまでの meterset（`(calculated)` は計算した値）
 
