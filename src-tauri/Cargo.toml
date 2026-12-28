@@ -1,6 +1,6 @@
 [package]
 name = "taglet"
-version = "0.2.1"
+version = "0.3.0"
 description = "A DICOM tag editor"
 authors = ["Akihisa Wakita"]
 edition = "2021"
